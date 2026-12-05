@@ -20,6 +20,7 @@ namespace
   constexpr const char* s_szStop = "stop";
   constexpr const char* s_szPanel = "panel";
   constexpr const char* s_szProfiler = "profiler";
+  constexpr const char* s_szClients = "clients:";
 
   void OpenPanel(plStringView sPanelId = plPlayScenarioPanel::PanelId)
   {
@@ -109,6 +110,25 @@ void plPlayScenarioAction::GetEntries(plDynamicArray<plDynamicMenuAction::Item>&
 
   out_entries.ExpandAndGetRef().m_ItemFlags.Add(plDynamicMenuAction::Item::ItemFlags::Separator);
 
+  // the clients of a built-in mode, chosen apart from it; Solo and scenario assets have none to choose
+  const plUInt32 uiMaxClients = plPlayScenarioRunner::GetMaxClients(pRunner->GetCurrentScenario());
+  if (uiMaxClients > 0)
+  {
+    const plUInt32 uiClients = pRunner->GetClientCount(pRunner->GetCurrentScenario());
+    plStringBuilder sText;
+    for (plUInt32 i = 1; i <= uiMaxClients; ++i)
+    {
+      plDynamicMenuAction::Item& item = out_entries.ExpandAndGetRef();
+      sText.SetFormat("{} {}", i, i == 1 ? "client" : "clients");
+      item.m_sDisplay = sText;
+      sText.SetFormat("{}{}", s_szClients, i);
+      item.m_UserValue = plString(sText);
+      item.m_CheckState = i == uiClients ? CheckMark::Checked : CheckMark::Unchecked;
+    }
+
+    out_entries.ExpandAndGetRef().m_ItemFlags.Add(plDynamicMenuAction::Item::ItemFlags::Separator);
+  }
+
   if (pRunner->IsRunning())
   {
     plDynamicMenuAction::Item& stop = out_entries.ExpandAndGetRef();
@@ -131,20 +151,17 @@ void plPlayScenarioAction::Execute(const plVariant& value)
   if (pRunner == nullptr)
     return;
 
-  // the button: stops a running session, otherwise starts the current scenario
+  // the button: stops a running session, otherwise starts the current scenario; the panels stay as the user left them
   if (!value.IsValid())
   {
     if (pRunner->IsRunning())
-    {
       pRunner->StopAll();
-    }
-    else if (pRunner->Start(pRunner->GetCurrentScenario(), GetContext().m_pDocument).Succeeded())
-    {
-      OpenPanel();
-    }
+    else
+      pRunner->Start(pRunner->GetCurrentScenario(), GetContext().m_pDocument).IgnoreResult();
     return;
   }
 
+  // the menu chooses what the button starts next
   const plString sValue = value.ConvertTo<plString>();
   if (sValue == s_szStop)
   {
@@ -158,9 +175,15 @@ void plPlayScenarioAction::Execute(const plVariant& value)
   {
     OpenPanel(plNetworkProfilerPanel::PanelId);
   }
-  else if (pRunner->Start(sValue, GetContext().m_pDocument).Succeeded())
+  else if (sValue.StartsWith(s_szClients))
   {
-    OpenPanel();
+    plUInt32 uiClients = 0;
+    if (plConversionUtils::StringToUInt(sValue.GetData() + plStringUtils::GetStringElementCount(s_szClients), uiClients).Succeeded())
+      pRunner->SetClientCount(uiClients);
+  }
+  else
+  {
+    pRunner->SetCurrentScenario(sValue);
   }
 }
 

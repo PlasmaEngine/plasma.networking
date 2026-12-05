@@ -42,15 +42,19 @@ CVars are read but never written.
 
 A Play Scenario describes a session: which processes to start, in which role, under which network conditions. The
 scene toolbar's **Play Scenario** button (Ctrl+Shift+F5) starts the current scenario on the open scene and stops it
-again; its menu picks another scenario and opens the **Play Scenario** and **Network Profiler** panels.
+again. Its menu chooses what the button starts next, without starting it, and opens the **Play Scenario** and
+**Network Profiler** panels; neither panel opens on its own.
 
-Three scenarios are built in:
+Three modes are built in, and the number of windowed clients is chosen apart from the mode, in the same menu:
 
-| Scenario | Processes |
+| Mode | Processes |
 | --- | --- |
-| Solo (listen server) | One windowed listen server. |
-| Listen server + 1 client | A windowed listen server and a windowed client. |
-| Dedicated server + 2 clients | PlasmaServer and two windowed clients. |
+| Solo | One windowed listen server and nobody else. |
+| Listen server | A windowed listen server and 1 to 3 windowed clients. |
+| Dedicated server | PlasmaServer and 1 to 4 windowed clients. |
+
+The client count stays when the mode changes; a listen server, whose own window counts as one of the four, starts at
+most three. The button shows what it starts, for example *Dedicated server + 2 clients*.
 
 Anything else is a **Play Scenario** asset (*New Asset > Play Scenario*), which shows up in the button's menu.
 

@@ -64,7 +64,7 @@ plStringView plPlayScenarioConditions::GetPresetName(Enum conditions)
   }
 }
 
-void plPlayScenarioDesc::MakeTemplate(Template t, plPlayScenarioDesc& out_desc)
+void plPlayScenarioDesc::MakeTemplate(Mode mode, plUInt32 uiClients, plPlayScenarioDesc& out_desc)
 {
   out_desc = plPlayScenarioDesc();
 
@@ -75,23 +75,32 @@ void plPlayScenarioDesc::MakeTemplate(Template t, plPlayScenarioDesc& out_desc)
     instance.m_Role = role;
   };
 
-  switch (t)
+  if (mode == Mode::DedicatedServer)
+    add("Server", plPlayScenarioRole::DedicatedServer);
+  else
+    add("Host", plPlayScenarioRole::ListenServer);
+
+  uiClients = plMath::Min(uiClients, GetMaxClients(mode));
+  plStringBuilder sName;
+  for (plUInt32 i = 1; i <= uiClients; ++i)
   {
-    case Template::Solo:
-      add("Host", plPlayScenarioRole::ListenServer);
-      break;
-
-    case Template::ListenServerAndClient:
-      add("Host", plPlayScenarioRole::ListenServer);
-      add("Client1", plPlayScenarioRole::Client);
-      break;
-
-    case Template::DedicatedServerAndClients:
-      add("Server", plPlayScenarioRole::DedicatedServer);
-      add("Client1", plPlayScenarioRole::Client);
-      add("Client2", plPlayScenarioRole::Client);
-      break;
+    sName.SetFormat("Client{}", i);
+    add(sName, plPlayScenarioRole::Client);
   }
+}
+
+plUInt32 plPlayScenarioDesc::GetMaxClients(Mode mode)
+{
+  switch (mode)
+  {
+    case Mode::Solo:
+      return 0;
+    case Mode::ListenServer:
+      return MaxWindows - 1;
+    case Mode::DedicatedServer:
+      return MaxWindows;
+  }
+  return 0;
 }
 
 plResult plPlayScenarioDesc::Validate(plStringBuilder& out_sProblem) const

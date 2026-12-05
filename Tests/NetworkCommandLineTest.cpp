@@ -174,12 +174,22 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
   PL_TEST_BLOCK(plTestBlock::Enabled, "Templates are valid")
   {
     plStringBuilder sProblem;
-    for (auto t : {plPlayScenarioDesc::Template::Solo, plPlayScenarioDesc::Template::ListenServerAndClient, plPlayScenarioDesc::Template::DedicatedServerAndClients})
+    for (auto mode : {plPlayScenarioDesc::Mode::Solo, plPlayScenarioDesc::Mode::ListenServer, plPlayScenarioDesc::Mode::DedicatedServer})
     {
-      plPlayScenarioDesc desc;
-      plPlayScenarioDesc::MakeTemplate(t, desc);
-      PL_TEST_BOOL(desc.Validate(sProblem).Succeeded());
+      // every client count, including more than the windows allow: the template keeps to the limit
+      for (plUInt32 uiClients = 0; uiClients <= plPlayScenarioDesc::MaxWindows + 1; ++uiClients)
+      {
+        plPlayScenarioDesc desc;
+        plPlayScenarioDesc::MakeTemplate(mode, uiClients, desc);
+        PL_TEST_BOOL(desc.Validate(sProblem).Succeeded());
+        PL_TEST_INT(desc.m_Instances.GetCount(), 1 + plMath::Min(uiClients, plPlayScenarioDesc::GetMaxClients(mode)));
+        PL_TEST_BOOL(desc.m_Instances[0].m_Role == (mode == plPlayScenarioDesc::Mode::DedicatedServer ? plPlayScenarioRole::DedicatedServer : plPlayScenarioRole::ListenServer));
+      }
     }
+
+    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::Solo), 0);
+    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::ListenServer), 3);
+    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::DedicatedServer), 4);
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Limits")
@@ -244,7 +254,7 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
   PL_TEST_BLOCK(plTestBlock::Enabled, "Command lines")
   {
     plPlayScenarioDesc desc;
-    plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Template::DedicatedServerAndClients, desc);
+    plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Mode::DedicatedServer, 2, desc);
     desc.m_uiPort = 7790;
     desc.m_uiMaxPlayers = 12;
     desc.m_sDriver = "TestDriver";
@@ -306,7 +316,7 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
   PL_TEST_BLOCK(plTestBlock::Enabled, "Round trip")
   {
     plPlayScenarioDesc desc;
-    plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Template::DedicatedServerAndClients, desc);
+    plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Mode::DedicatedServer, 2, desc);
     desc.m_uiPort = 8123;
     desc.m_sDriver = "Steam";
     desc.m_Instances[2].m_Conditions = plPlayScenarioConditions::Bad;

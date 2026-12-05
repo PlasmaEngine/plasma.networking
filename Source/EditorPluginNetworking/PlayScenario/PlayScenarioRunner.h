@@ -28,8 +28,8 @@ public:
   plPlayScenarioRunner();
   ~plPlayScenarioRunner();
 
-  /// Built-in scenarios ("builtin:solo", "builtin:listen", "builtin:dedicated") and the project's Play Scenario assets
-  /// (their GUID as text).
+  /// Built-in modes ("builtin:solo", "builtin:listen", "builtin:dedicated"), which take their clients from
+  /// GetClientCount(), and the project's Play Scenario assets (their GUID as text).
   struct Choice
   {
     plString m_sKey;
@@ -50,6 +50,17 @@ public:
   plStringView GetCurrentScenario() const { return m_sCurrentScenario; }
   void SetCurrentScenario(plStringView sKey);
   plString GetCurrentScenarioTitle() const;
+
+  /// \brief The windowed clients the built-in modes start, chosen apart from the mode. A mode starts as many of them as
+  /// it has room for: none in Solo, three beside a listen server's own window.
+  void SetClientCount(plUInt32 uiClients);
+  plUInt32 GetChosenClientCount() const { return m_uiClients; }
+
+  /// \brief The clients the built-in mode sKey starts; 0 for a scenario asset.
+  plUInt32 GetClientCount(plStringView sKey) const;
+
+  /// \brief The most clients the built-in mode sKey can start; 0 for Solo and for a scenario asset.
+  static plUInt32 GetMaxClients(plStringView sKey);
 
   enum class State : plUInt8
   {
@@ -133,6 +144,7 @@ private:
   plString m_sAdminToken;
   plString m_sAdminTokenFile;
   plString m_sCurrentScenario = "builtin:dedicated";
+  plUInt32 m_uiClients = 2;
   plTime m_ServerLaunched;
   bool m_bClientsReleased = false;
   plUInt32 m_uiVersion = 1;

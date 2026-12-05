@@ -35,7 +35,7 @@ void plPlayScenarioAssetDocument::InitializeAfterLoading(bool bFirstTimeCreation
     return;
 
   // a new scenario starts as a dedicated server with two clients, the case it exists for
-  plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Template::DedicatedServerAndClients, *GetProperties());
+  plPlayScenarioDesc::MakeTemplate(plPlayScenarioDesc::Mode::DedicatedServer, 2, *GetProperties());
   ApplyNativePropertyChangesToObjectManager(true);
 }
 

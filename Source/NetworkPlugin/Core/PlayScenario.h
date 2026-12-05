@@ -71,15 +71,20 @@ struct PL_NETWORKPLUGIN_DLL plPlayScenarioDesc
   static constexpr plUInt32 MaxWindows = 4;
   static constexpr plUInt32 MaxHeadlessClients = 16;
 
-  enum class Template : plUInt8
+  /// \brief What the built-in scenarios host on; the number of clients is chosen separately.
+  enum class Mode : plUInt8
   {
-    Solo,                      ///< One listen server, no clients.
-    ListenServerAndClient,     ///< A listen server and one windowed client.
-    DedicatedServerAndClients, ///< A dedicated server and two windowed clients.
+    Solo,            ///< One listen server and nobody else.
+    ListenServer,    ///< A listen server and windowed clients.
+    DedicatedServer, ///< A dedicated server and windowed clients.
   };
 
-  /// \brief The scenarios a new project gets.
-  static void MakeTemplate(Template t, plPlayScenarioDesc& out_desc);
+  /// \brief A built-in scenario: the mode's server and uiClients windowed clients, at most GetMaxClients(mode).
+  static void MakeTemplate(Mode mode, plUInt32 uiClients, plPlayScenarioDesc& out_desc);
+
+  /// \brief The most windowed clients a mode can have: the window limit, less the listen server's own window, and none
+  /// for Solo.
+  static plUInt32 GetMaxClients(Mode mode);
 
   /// \brief One server at most, the window and headless limits, unique names, a server when there are clients.
   plResult Validate(plStringBuilder& out_sProblem) const;

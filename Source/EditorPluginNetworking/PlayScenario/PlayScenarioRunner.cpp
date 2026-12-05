@@ -34,14 +34,24 @@ namespace
   {
     const char* m_szKey;
     const char* m_szTitle;
-    plPlayScenarioDesc::Template m_Template;
+    plPlayScenarioDesc::Mode m_Mode;
   };
 
   constexpr BuiltIn s_BuiltIns[] = {
-    {"builtin:solo", "Solo (listen server)", plPlayScenarioDesc::Template::Solo},
-    {"builtin:listen", "Listen server + 1 client", plPlayScenarioDesc::Template::ListenServerAndClient},
-    {"builtin:dedicated", "Dedicated server + 2 clients", plPlayScenarioDesc::Template::DedicatedServerAndClients},
+    {"builtin:solo", "Solo", plPlayScenarioDesc::Mode::Solo},
+    {"builtin:listen", "Listen server", plPlayScenarioDesc::Mode::ListenServer},
+    {"builtin:dedicated", "Dedicated server", plPlayScenarioDesc::Mode::DedicatedServer},
   };
+
+  const BuiltIn* FindBuiltIn(plStringView sKey)
+  {
+    for (const BuiltIn& builtIn : s_BuiltIns)
+    {
+      if (sKey == builtIn.m_szKey)
+        return &builtIn;
+    }
+    return nullptr;
+  }
 
   const plTime s_TickInterval = plTime::MakeFromMilliseconds(250);
   const plTime s_ServerTimeout = plTime::MakeFromSeconds(60);
@@ -110,8 +120,42 @@ void plPlayScenarioRunner::Broadcast()
   m_ChangedEvent.Broadcast(*this);
 }
 
+void plPlayScenarioRunner::SetClientCount(plUInt32 uiClients)
+{
+  m_uiClients = plMath::Min(uiClients, plPlayScenarioDesc::MaxWindows);
+  ++m_uiVersion;
+  Broadcast();
+}
+
+plUInt32 plPlayScenarioRunner::GetClientCount(plStringView sKey) const
+{
+  const BuiltIn* pBuiltIn = FindBuiltIn(sKey);
+  if (pBuiltIn == nullptr)
+    return 0;
+
+  return plMath::Min(m_uiClients, plPlayScenarioDesc::GetMaxClients(pBuiltIn->m_Mode));
+}
+
+plUInt32 plPlayScenarioRunner::GetMaxClients(plStringView sKey)
+{
+  const BuiltIn* pBuiltIn = FindBuiltIn(sKey);
+  return pBuiltIn != nullptr ? plPlayScenarioDesc::GetMaxClients(pBuiltIn->m_Mode) : 0;
+}
+
 plString plPlayScenarioRunner::GetCurrentScenarioTitle() const
 {
+  // a built-in mode names its clients, which are chosen apart from it
+  if (const BuiltIn* pBuiltIn = FindBuiltIn(m_sCurrentScenario))
+  {
+    if (pBuiltIn->m_Mode == plPlayScenarioDesc::Mode::Solo)
+      return pBuiltIn->m_szTitle;
+
+    const plUInt32 uiClients = GetClientCount(m_sCurrentScenario);
+    plStringBuilder sTitle;
+    sTitle.SetFormat("{} + {} {}", pBuiltIn->m_szTitle, uiClients, uiClients == 1 ? "client" : "clients");
+    return sTitle;
+  }
+
   plHybridArray<Choice, 8> choices;
   GetChoices(choices);
   for (const Choice& choice : choices)
@@ -124,13 +168,10 @@ plString plPlayScenarioRunner::GetCurrentScenarioTitle() const
 
 plResult plPlayScenarioRunner::ResolveScenario(plStringView sKey, plPlayScenarioDesc& out_desc) const
 {
-  for (const BuiltIn& builtIn : s_BuiltIns)
+  if (const BuiltIn* pBuiltIn = FindBuiltIn(sKey))
   {
-    if (sKey == builtIn.m_szKey)
-    {
-      plPlayScenarioDesc::MakeTemplate(builtIn.m_Template, out_desc);
-      return PL_SUCCESS;
-    }
+    plPlayScenarioDesc::MakeTemplate(pBuiltIn->m_Mode, m_uiClients, out_desc);
+    return PL_SUCCESS;
   }
 
   // a scenario asset, by GUID or by path
