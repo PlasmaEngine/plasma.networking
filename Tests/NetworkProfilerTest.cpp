@@ -5,6 +5,7 @@
 #include <Foundation/IO/OSFile.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
+#include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
 #include <NetworkPlugin/Core/NetworkProfiler.h>
 
 #include "NetworkTestHarness.h"
@@ -282,5 +283,248 @@ PL_CREATE_SIMPLE_TEST(Network, Profiler)
       PL_LOCK(host.m_World.GetWriteMarker());
       host.m_pModule->Stop();
     }
+  }
+}
+
+namespace
+{
+  /// Ten seconds at 60 ticks a second: three crates and a player replicate, the player fires every tick, and the
+  /// server's heartbeat comes in. The budget holds updates back in second 3, connection 1's round trip spikes at 5.0 s,
+  /// connection 2 loses a packet every tick of second 7, and the transport's headers are twice the messages.
+  void MakeAnalysisCapture(plNetworkProfileCapture& out_capture)
+  {
+    struct Entry
+    {
+      plUInt8 m_uiMessageID;
+      plUInt32 m_uiNetID;
+      plUInt32 m_uiRpcID;
+      plNetworkTrafficCategory::Enum m_Category;
+      const char* m_szName;
+      const char* m_szObject;
+      plUInt32 m_uiBytes;
+      bool m_bReceived;
+    };
+
+    const Entry entries[] = {
+      {plNetworkMessageIDs::ObjectReplicate, 1, 0, plNetworkTrafficCategory::Transform, "plNetworkedTransform", "Crate_1", 100, false},
+      {plNetworkMessageIDs::ObjectReplicate, 2, 0, plNetworkTrafficCategory::Transform, "plNetworkedTransform", "Crate_2", 20, false},
+      {plNetworkMessageIDs::ObjectReplicate, 3, 0, plNetworkTrafficCategory::Transform, "plNetworkedTransform", "Crate_3", 20, false},
+      {plNetworkMessageIDs::ObjectReplicate, 4, 0, plNetworkTrafficCategory::Replication, "plHealthComponent", "Player", 10, false},
+      {plNetworkMessageIDs::ObjectRpc, 4, 9, plNetworkTrafficCategory::Rpc, "plWeaponComponent.Fire", "Player", 8, false},
+      {plNetworkMessageIDs::Disconnect, 0, 0, plNetworkTrafficCategory::Protocol, "Disconnect", "", 4, true},
+    };
+
+    out_capture.Clear();
+    for (const Entry& entry : entries)
+    {
+      const plUInt16 uiEntry = out_capture.GetOrAddEntry({entry.m_uiMessageID, entry.m_uiNetID, entry.m_uiRpcID}, entry.m_Category);
+      out_capture.m_Entries[uiEntry].m_sName = entry.m_szName;
+      out_capture.m_Entries[uiEntry].m_sObject = entry.m_szObject;
+      out_capture.m_Entries[uiEntry].m_bResolved = true;
+    }
+
+    for (plUInt32 uiTick = 0; uiTick < 600; ++uiTick)
+    {
+      const double fTime = uiTick / 60.0;
+      plNetworkProfileSample sample;
+      sample.m_fTime = fTime;
+      sample.m_uiBudgetSkips = (fTime >= 3.0 && fTime < 4.0) ? 3 : 0;
+
+      plUInt32 uiSent = 0, uiReceived = 0;
+      for (plUInt16 i = 0; i < PL_ARRAY_SIZE(entries); ++i)
+      {
+        plNetworkProfileEntrySample& entrySample = sample.m_Entries.ExpandAndGetRef();
+        entrySample.m_uiEntry = i;
+        entrySample.m_bReceived = entries[i].m_bReceived;
+        entrySample.m_uiBytes = entries[i].m_uiBytes;
+        entrySample.m_uiMessages = 1;
+        (entries[i].m_bReceived ? uiReceived : uiSent) += entries[i].m_uiBytes;
+      }
+
+      plNetworkProfileConnectionSample& first = sample.m_Connections.ExpandAndGetRef();
+      first.m_uiConnection = 1;
+      first.m_uiBytesSent = uiSent;
+      first.m_uiBytesReceived = uiReceived;
+      first.m_uiWireBytesSent = uiSent * 3;
+      first.m_uiWireBytesReceived = uiReceived * 3;
+      first.m_uiMessagesSent = 5;
+      first.m_uiMessagesReceived = 1;
+      first.m_fRttMs = (fTime >= 5.0 && fTime < 5.5) ? 400.0f : 30.0f;
+
+      plNetworkProfileConnectionSample& second = sample.m_Connections.ExpandAndGetRef();
+      second.m_uiConnection = 2;
+      second.m_uiMessagesSent = 1;
+      second.m_fRttMs = 40.0f;
+      second.m_uiPacketsLost = (fTime >= 7.0 && fTime < 8.0) ? 1 : 0;
+
+      out_capture.AddSample(std::move(sample));
+    }
+  }
+
+  const plNetworkProfileAnalysis::Finding* FindFinding(const plNetworkProfileAnalysis& analysis, plStringView sTitleStart)
+  {
+    for (const plNetworkProfileAnalysis::Finding& finding : analysis.m_Findings)
+    {
+      if (finding.m_sTitle.StartsWith(sTitleStart))
+        return &finding;
+    }
+    return nullptr;
+  }
+} // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, ProfileAnalysis)
+{
+  using Analysis = plNetworkProfileAnalysis;
+
+  plNetworkProfileCapture capture;
+  MakeAnalysisCapture(capture);
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Names and times")
+  {
+    PL_TEST_STRING(Analysis::GetConnectionName(plNetworkProfileConnectionSample::ServerConnection), "Server");
+    PL_TEST_STRING(Analysis::GetConnectionName(3), "Connection 3");
+    PL_TEST_STRING(Analysis::FormatTime(75.4), "1:15");
+    PL_TEST_STRING(Analysis::FormatTime(5.0), "0:05");
+    PL_TEST_STRING(Analysis::FormatRate(2048.0), "2.0 kB/s");
+    PL_TEST_STRING(Analysis::FormatSize(48.0), "48 B");
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "The whole capture")
+  {
+    Analysis analysis;
+    analysis.Analyze(capture);
+
+    // whole seconds 0 to 8; second 9 is still running
+    PL_TEST_INT(analysis.m_Seconds.GetCount(), 9);
+    PL_TEST_INT(analysis.m_Seconds[2].m_Sent[plNetworkTrafficCategory::Transform], 140 * 60);
+    PL_TEST_INT(analysis.m_Seconds[2].m_Received[plNetworkTrafficCategory::Protocol], 4 * 60);
+    PL_TEST_INT(analysis.m_Seconds[3].m_uiBudgetSkips, 180);
+    PL_TEST_INT(analysis.m_Seconds[7].m_uiPacketsLost, 60);
+    PL_TEST_FLOAT(analysis.m_Seconds[5].m_fMaxRttMs, 400.0f, 0.001f);
+
+    // 158 bytes sent and 4 received per tick, 60 ticks a second
+    const Analysis::Summary& summary = analysis.m_Summary;
+    PL_TEST_DOUBLE(summary.m_fDuration, 10.0, 0.001);
+    PL_TEST_DOUBLE(summary.m_fSentPerSecond, 158.0 * 60.0, 0.5);
+    PL_TEST_DOUBLE(summary.m_fReceivedPerSecond, 4.0 * 60.0, 0.5);
+    PL_TEST_DOUBLE(summary.m_fMessagesPerSecond, 6.0 * 60.0, 0.5);
+    PL_TEST_DOUBLE(summary.m_fAverageMessageSize, 162.0 / 6.0, 0.01);
+    PL_TEST_DOUBLE(summary.m_fOverheadShare, 2.0 / 3.0, 0.001);
+    PL_TEST_INT(summary.m_uiBudgetSkips, 180);
+    PL_TEST_INT(summary.m_uiPacketsLost, 60);
+    PL_TEST_FLOAT(summary.m_fMaxRttMs, 400.0f, 0.001f);
+
+    // tables, largest share first
+    PL_TEST_INT(analysis.m_Objects.GetCount(), 5);
+    PL_TEST_STRING(analysis.m_Objects[0].m_sObject, "Crate_1");
+    PL_TEST_DOUBLE(analysis.m_Objects[0].m_fShare, 100.0 / 162.0, 0.001);
+    PL_TEST_DOUBLE(analysis.m_Objects[0].m_fMessagesPerSecond, 60.0, 0.01);
+    PL_TEST_DOUBLE(analysis.m_Objects[0].m_fAverageSize, 100.0, 0.01);
+
+    PL_TEST_INT(analysis.m_Components.GetCount(), 3);
+    PL_TEST_STRING(analysis.m_Components[0].m_sName, "plNetworkedTransform");
+    PL_TEST_INT(analysis.m_Components[0].m_uiObjects, 3);
+    PL_TEST_DOUBLE(analysis.m_Components[0].m_fSentPerSecond, 140.0 * 60.0, 0.5);
+
+    PL_TEST_INT(analysis.m_Rpcs.GetCount(), 1);
+    PL_TEST_STRING(analysis.m_Rpcs[0].m_sObject, "Player");
+    PL_TEST_DOUBLE(analysis.m_Rpcs[0].m_fMessagesPerSecond, 60.0, 0.01);
+
+    PL_TEST_INT(analysis.m_Categories.GetCount(), 4);
+    PL_TEST_STRING(analysis.m_Categories[0].m_sName, "Transform");
+
+    // connections, worst round trip first
+    PL_TEST_INT(analysis.m_Connections.GetCount(), 2);
+    const Analysis::Connection& spiky = analysis.m_Connections[0];
+    PL_TEST_INT(spiky.m_uiConnection, 1);
+    PL_TEST_FLOAT(spiky.m_fMedianRttMs, 30.0f, 0.001f);
+    PL_TEST_DOUBLE(spiky.m_fMaxRttTime, 5.0, 0.001);
+    PL_TEST_BOOL(spiky.m_fJitterMs > 0.0f);
+    const Analysis::Connection& lossy = analysis.m_Connections[1];
+    PL_TEST_INT(lossy.m_uiPacketsLost, 60);
+    PL_TEST_DOUBLE(lossy.m_fLossShare, 60.0 / 660.0, 0.0001);
+
+    // findings: problems first, the budget before the loss
+    PL_TEST_BOOL(analysis.m_Findings.GetCount() >= 7);
+    PL_TEST_INT(analysis.m_Findings[0].m_Severity, plNetworkFindingSeverity::Problem);
+    PL_TEST_BOOL(analysis.m_Findings[0].m_sTitle.StartsWith("The bandwidth budget held back 180 updates"));
+    PL_TEST_DOUBLE(analysis.m_Findings[0].m_fFrom, 3.0, 0.001);
+    PL_TEST_DOUBLE(analysis.m_Findings[0].m_fTo, 4.0, 0.001);
+    PL_TEST_STRING(analysis.m_Findings[0].m_sRowKey, analysis.m_Objects[0].GetKey());
+    PL_TEST_BOOL(analysis.m_Findings[1].m_sTitle.StartsWith("Connection 2 lost"));
+    PL_TEST_INT(analysis.m_Findings.PeekBack().m_Severity, plNetworkFindingSeverity::Info);
+    PL_TEST_BOOL(analysis.m_Findings.PeekBack().m_sTitle.StartsWith("Transport overhead is 67%"));
+
+    const Analysis::Finding* pObject = FindFinding(analysis, "plNetworkedTransform on Crate_1 is 62%");
+    if (PL_TEST_BOOL(pObject != nullptr))
+    {
+      PL_TEST_INT((int)pObject->m_Table, (int)Analysis::Table::Objects);
+      PL_TEST_STRING(pObject->m_sRowKey, analysis.m_Objects[0].GetKey());
+    }
+
+    const Analysis::Finding* pType = FindFinding(analysis, "plNetworkedTransform on 3 objects");
+    if (PL_TEST_BOOL(pType != nullptr))
+      PL_TEST_STRING(pType->m_sRowKey, analysis.m_Components[0].GetKey());
+
+    const Analysis::Finding* pSpike = FindFinding(analysis, "The round trip of Connection 1 reached 400 ms at 0:05");
+    if (PL_TEST_BOOL(pSpike != nullptr))
+    {
+      PL_TEST_DOUBLE(pSpike->m_fFrom, 3.0, 0.001);
+      PL_TEST_DOUBLE(pSpike->m_fTo, 8.0, 0.001);
+    }
+
+    PL_TEST_BOOL(FindFinding(analysis, "plWeaponComponent.Fire is called 60 times a second") != nullptr);
+    PL_TEST_BOOL(FindFinding(analysis, "plHealthComponent") == nullptr);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A range")
+  {
+    // the first two seconds: steady traffic, nothing went wrong
+    Analysis analysis;
+    analysis.Analyze(capture, 0.0, 2.0);
+
+    PL_TEST_INT(analysis.m_Seconds.GetCount(), 9);
+    PL_TEST_DOUBLE(analysis.m_Summary.m_fDuration, 2.0, 0.001);
+    PL_TEST_DOUBLE(analysis.m_Summary.m_fSentPerSecond, 158.0 * 60.0, 0.5);
+    PL_TEST_INT(analysis.m_Summary.m_uiBudgetSkips, 0);
+    PL_TEST_INT(analysis.m_Summary.m_uiPacketsLost, 0);
+    PL_TEST_FLOAT(analysis.m_Summary.m_fMaxRttMs, 40.0f, 0.001f);
+
+    PL_TEST_BOOL(FindFinding(analysis, "The bandwidth budget") == nullptr);
+    PL_TEST_BOOL(FindFinding(analysis, "Connection 2 lost") == nullptr);
+    PL_TEST_BOOL(FindFinding(analysis, "The round trip") == nullptr);
+    PL_TEST_BOOL(FindFinding(analysis, "plWeaponComponent.Fire is called") != nullptr);
+
+    // a range past the end analyses nothing
+    analysis.Analyze(capture, 20.0, 30.0);
+    PL_TEST_BOOL(analysis.m_Objects.IsEmpty());
+    PL_TEST_BOOL(analysis.m_Findings.IsEmpty());
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "An empty capture")
+  {
+    plNetworkProfileCapture empty;
+    Analysis analysis;
+    analysis.Analyze(empty);
+    PL_TEST_BOOL(analysis.m_Seconds.IsEmpty());
+    PL_TEST_BOOL(analysis.m_Findings.IsEmpty());
+    PL_TEST_DOUBLE(analysis.m_Summary.m_fSentPerSecond, 0.0, 0.0);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A loaded capture analyses the same")
+  {
+    plStringBuilder sFile = plOSFile::GetTempDataFolder("plNetworkProfilerTest");
+    sFile.AppendPath("Analysis.plNetCapture");
+    PL_TEST_BOOL(capture.SaveFiles(sFile).Succeeded());
+
+    plNetworkProfileCapture loaded;
+    PL_TEST_BOOL(plNetworkProfileCapture::LoadFile(sFile, loaded).Succeeded());
+
+    Analysis a, b;
+    a.Analyze(capture);
+    b.Analyze(loaded);
+    PL_TEST_INT(a.m_Findings.GetCount(), b.m_Findings.GetCount());
+    PL_TEST_DOUBLE(a.m_Summary.m_fSentPerSecond, b.m_Summary.m_fSentPerSecond, 0.001);
+    PL_TEST_STRING(a.m_Objects[0].GetKey(), b.m_Objects[0].GetKey());
   }
 }
