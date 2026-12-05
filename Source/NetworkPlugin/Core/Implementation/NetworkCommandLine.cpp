@@ -132,9 +132,13 @@ namespace
       const plNetworkStats stats = pDriver != nullptr ? pDriver->GetStats(pClient->m_Connection) : plNetworkStats();
       const double fLoss = stats.m_uiTotalPacketsSent > 0 ? 100.0 * stats.m_uiTotalPacketsLost / static_cast<double>(stats.m_uiTotalPacketsSent) : 0.0;
 
-      plStringBuilder sLine;
-      sLine.SetFormat("{}  {}  {}  {}  {}", plArgU(pClient->m_uiClientID, 4), plArgF(stats.m_fRountTripTime, 1, false, 6), plArgF(fLoss, 1, false, 6),
-        plArgFileSize(stats.m_uiTotalBytesSent), plArgFileSize(stats.m_uiTotalBytesReceived));
+      // the sizes are right-aligned under their headings
+      plStringBuilder sSent, sReceived, sLine;
+      sSent.SetFormat("{}", plArgFileSize(stats.m_uiTotalBytesSent));
+      sReceived.SetFormat("{}", plArgFileSize(stats.m_uiTotalBytesReceived));
+      sLine.SetFormat("{}  {}  {}  {}{}  {}{}", plArgU(pClient->m_uiClientID, 4), plArgF(stats.m_fRountTripTime, 1, false, 6), plArgF(fLoss, 1, false, 6),
+        plStringView("         ", 9 - plMath::Min(9u, sSent.GetCharacterCount())), sSent,
+        plStringView("         ", 9 - plMath::Min(9u, sReceived.GetCharacterCount())), sReceived);
       out_reply.AddLine(sLine);
     }
 
