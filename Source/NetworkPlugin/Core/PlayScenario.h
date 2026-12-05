@@ -66,9 +66,10 @@ PL_DECLARE_REFLECTABLE_TYPE(PL_NETWORKPLUGIN_DLL, plPlayScenarioInstance);
 /// \brief A set of processes the editor starts together to play a scene as server and clients.
 struct PL_NETWORKPLUGIN_DLL plPlayScenarioDesc
 {
-  /// The limits of one scenario: one server, four windows (a listen server counts as one) and sixteen headless clients.
+  /// The limits of one scenario: one server, 64 windows (a listen server counts as one) and sixteen headless clients.
+  /// The window limit only guards against a typo starting hundreds of Players; the tiles shrink to fit any count.
   static constexpr plUInt32 MaxServers = 1;
-  static constexpr plUInt32 MaxWindows = 4;
+  static constexpr plUInt32 MaxWindows = 64;
   static constexpr plUInt32 MaxHeadlessClients = 16;
 
   /// \brief What the built-in scenarios host on; the number of clients is chosen separately.

@@ -188,8 +188,8 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
     }
 
     PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::Solo), 0);
-    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::ListenServer), 3);
-    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::DedicatedServer), 4);
+    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::ListenServer), plPlayScenarioDesc::MaxWindows - 1);
+    PL_TEST_INT(plPlayScenarioDesc::GetMaxClients(plPlayScenarioDesc::Mode::DedicatedServer), plPlayScenarioDesc::MaxWindows);
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Limits")
@@ -233,9 +233,12 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
     {
       plPlayScenarioDesc desc;
       add(desc, "Host", plPlayScenarioRole::ListenServer);
-      for (plUInt32 i = 0; i < 4; ++i)
+      for (plUInt32 i = 0; i < plPlayScenarioDesc::MaxWindows - 1; ++i)
         add(desc, Numbered("Client", i), plPlayScenarioRole::Client);
-      PL_TEST_BOOL(desc.Validate(sProblem).Failed()); // five windows
+      PL_TEST_BOOL(desc.Validate(sProblem).Succeeded());
+
+      add(desc, "OneTooMany", plPlayScenarioRole::Client);
+      PL_TEST_BOOL(desc.Validate(sProblem).Failed());
     }
     {
       plPlayScenarioDesc desc;

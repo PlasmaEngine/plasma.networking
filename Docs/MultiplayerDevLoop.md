@@ -45,16 +45,19 @@ scene toolbar's **Play Scenario** button (Ctrl+Shift+F5) starts the current scen
 again. Its menu chooses what the button starts next, without starting it, and opens the **Play Scenario** and
 **Network Profiler** panels; neither panel opens on its own.
 
-Three modes are built in, and the number of windowed clients is chosen apart from the mode, in the same menu:
+Three modes are built in, and the number of windowed clients is typed in apart from the mode, under **Clients** in
+the same menu:
 
 | Mode | Processes |
 | --- | --- |
 | Solo | One windowed listen server and nobody else. |
-| Listen server | A windowed listen server and 1 to 3 windowed clients. |
-| Dedicated server | PlasmaServer and 1 to 4 windowed clients. |
+| Listen server | A windowed listen server and the chosen number of windowed clients. |
+| Dedicated server | PlasmaServer and the chosen number of windowed clients. |
 
-The client count stays when the mode changes; a listen server, whose own window counts as one of the four, starts at
-most three. The button shows what it starts, for example *Dedicated server + 2 clients*.
+The client count stays when the mode changes. The windows are tiled in the smallest near-square grid that holds them
+all (2x2 for four, 3x3 for nine), so they shrink as the count grows. A scenario opens at most 64 windows, the listen
+server's own included; the limit only stops a typo from starting hundreds of Players. The button shows what it starts,
+for example *Dedicated server + 2 clients*.
 
 Anything else is a **Play Scenario** asset (*New Asset > Play Scenario*), which shows up in the button's menu.
 
@@ -65,11 +68,11 @@ Anything else is a **Play Scenario** asset (*New Asset > Play Scenario*), which 
 | Driver | The network driver; empty for the project's default. |
 | TileWindows | Arranges the windowed instances in a grid on one monitor. |
 | Monitor | Which monitor the windows are tiled on. |
-| Instances | The processes, each with a Name, a Role, Conditions, extra Arguments and an optional WindowSlot (0 to 3). |
+| Instances | The processes, each with a Name, a Role, Conditions, extra Arguments and an optional WindowSlot (0 to 63). |
 
 Roles are **Dedicated Server** (PlasmaServer, no window), **Listen Server** (a windowed Player that hosts),
 **Client** (a windowed Player) and **Headless Client** (a Player with `-headless`, no window, GPU or audio). A scenario
-has at most one server, four windows and sixteen headless clients. Instance names may use letters, digits, `-` and `_`;
+has at most one server, 64 windows and sixteen headless clients. Instance names may use letters, digits, `-` and `_`;
 they name each instance's files.
 
 For example, a load test that plays one client yourself while eight bots and a player on a bad connection join:

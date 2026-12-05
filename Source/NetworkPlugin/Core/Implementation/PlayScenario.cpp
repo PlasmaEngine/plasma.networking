@@ -21,7 +21,7 @@ PL_BEGIN_STATIC_REFLECTED_TYPE(plPlayScenarioInstance, plNoBase, 1, plRTTIDefaul
     PL_ENUM_MEMBER_PROPERTY("Role", plPlayScenarioRole, m_Role),
     PL_ENUM_MEMBER_PROPERTY("Conditions", plPlayScenarioConditions, m_Conditions),
     PL_MEMBER_PROPERTY("Arguments", m_sArguments),
-    PL_MEMBER_PROPERTY("WindowSlot", m_iWindowSlot)->AddAttributes(new plDefaultValueAttribute(-1), new plClampValueAttribute(-1, 3)),
+    PL_MEMBER_PROPERTY("WindowSlot", m_iWindowSlot)->AddAttributes(new plDefaultValueAttribute(-1), new plClampValueAttribute(-1, static_cast<plInt32>(plPlayScenarioDesc::MaxWindows) - 1)),
   }
   PL_END_PROPERTIES;
 }

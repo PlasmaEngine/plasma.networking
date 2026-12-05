@@ -6,6 +6,7 @@
 #include <GuiFoundation/Action/ActionManager.h>
 #include <GuiFoundation/Action/ActionMapManager.h>
 #include <GuiFoundation/Action/StandardMenus.h>
+#include <GuiFoundation/EngineUi/EnginePrompt.h>
 
 // clang-format off
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plPlayScenarioAction, 1, plRTTINoAllocator)
@@ -20,7 +21,7 @@ namespace
   constexpr const char* s_szStop = "stop";
   constexpr const char* s_szPanel = "panel";
   constexpr const char* s_szProfiler = "profiler";
-  constexpr const char* s_szClients = "clients:";
+  constexpr const char* s_szClients = "clients";
 
   void OpenPanel(plStringView sPanelId = plPlayScenarioPanel::PanelId)
   {
@@ -110,21 +111,14 @@ void plPlayScenarioAction::GetEntries(plDynamicArray<plDynamicMenuAction::Item>&
 
   out_entries.ExpandAndGetRef().m_ItemFlags.Add(plDynamicMenuAction::Item::ItemFlags::Separator);
 
-  // the clients of a built-in mode, chosen apart from it; Solo and scenario assets have none to choose
-  const plUInt32 uiMaxClients = plPlayScenarioRunner::GetMaxClients(pRunner->GetCurrentScenario());
-  if (uiMaxClients > 0)
+  // the clients of a built-in mode, typed in apart from it; Solo and scenario assets have none to choose
+  if (plPlayScenarioRunner::GetMaxClients(pRunner->GetCurrentScenario()) > 0)
   {
-    const plUInt32 uiClients = pRunner->GetClientCount(pRunner->GetCurrentScenario());
-    plStringBuilder sText;
-    for (plUInt32 i = 1; i <= uiMaxClients; ++i)
-    {
-      plDynamicMenuAction::Item& item = out_entries.ExpandAndGetRef();
-      sText.SetFormat("{} {}", i, i == 1 ? "client" : "clients");
-      item.m_sDisplay = sText;
-      sText.SetFormat("{}{}", s_szClients, i);
-      item.m_UserValue = plString(sText);
-      item.m_CheckState = i == uiClients ? CheckMark::Checked : CheckMark::Unchecked;
-    }
+    plDynamicMenuAction::Item& item = out_entries.ExpandAndGetRef();
+    plStringBuilder sDisplay;
+    sDisplay.SetFormat("Clients: {}...", pRunner->GetClientCount(pRunner->GetCurrentScenario()));
+    item.m_sDisplay = sDisplay;
+    item.m_UserValue = plString(s_szClients);
 
     out_entries.ExpandAndGetRef().m_ItemFlags.Add(plDynamicMenuAction::Item::ItemFlags::Separator);
   }
@@ -175,11 +169,14 @@ void plPlayScenarioAction::Execute(const plVariant& value)
   {
     OpenPanel(plNetworkProfilerPanel::PanelId);
   }
-  else if (sValue.StartsWith(s_szClients))
+  else if (sValue == s_szClients)
   {
-    plUInt32 uiClients = 0;
-    if (plConversionUtils::StringToUInt(sValue.GetData() + plStringUtils::GetStringElementCount(s_szClients), uiClients).Succeeded())
-      pRunner->SetClientCount(uiClients);
+    const plString sKey = pRunner->GetCurrentScenario();
+    bool bOk = false;
+    const int iClients = plEnginePrompt::GetInt("Play Scenario Clients", "Windowed clients:", static_cast<int>(pRunner->GetClientCount(sKey)), 1,
+      static_cast<int>(plPlayScenarioRunner::GetMaxClients(sKey)), &bOk);
+    if (bOk)
+      pRunner->SetClientCount(static_cast<plUInt32>(iClients));
   }
   else
   {

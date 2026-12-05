@@ -122,7 +122,7 @@ void plPlayScenarioRunner::Broadcast()
 
 void plPlayScenarioRunner::SetClientCount(plUInt32 uiClients)
 {
-  m_uiClients = plMath::Min(uiClients, plPlayScenarioDesc::MaxWindows);
+  m_uiClients = plMath::Clamp(uiClients, 1u, plPlayScenarioDesc::MaxWindows);
   ++m_uiVersion;
   Broadcast();
 }
@@ -340,9 +340,13 @@ plResult plPlayScenarioRunner::WriteWindowConfig(const Instance& instance, plUIn
   const plUInt32 uiMonitor = m_Desc.m_uiMonitor < screens.GetCount() ? m_Desc.m_uiMonitor : 0;
   const plRectI32 area = plScreen::GetWorkArea(screens[uiMonitor]);
 
-  // one window fills the area, two go side by side, three and four into a 2x2 grid
-  const plInt32 iColumns = uiWindowCount <= 1 ? 1 : 2;
-  const plInt32 iRows = uiWindowCount <= 2 ? 1 : 2;
+  // the smallest near-square grid that holds every window: one fills the area, two go side by side, three and four
+  // into 2x2, five and six into 3x2, and so on
+  const plInt32 iCount = static_cast<plInt32>(plMath::Max(uiWindowCount, 1u));
+  plInt32 iColumns = 1;
+  while (iColumns * iColumns < iCount)
+    ++iColumns;
+  const plInt32 iRows = (iCount + iColumns - 1) / iColumns;
   const plInt32 iSlot = plMath::Max(instance.m_Launch.m_iWindowSlot, 0);
   const plInt32 iColumn = iSlot % iColumns;
   const plInt32 iRow = (iSlot / iColumns) % iRows;

@@ -51,8 +51,8 @@ public:
   void SetCurrentScenario(plStringView sKey);
   plString GetCurrentScenarioTitle() const;
 
-  /// \brief The windowed clients the built-in modes start, chosen apart from the mode. A mode starts as many of them as
-  /// it has room for: none in Solo, three beside a listen server's own window.
+  /// \brief The windowed clients the built-in modes start, chosen apart from the mode: 1 up to the window limit. Solo
+  /// starts none, and a listen server's own window counts towards the limit.
   void SetClientCount(plUInt32 uiClients);
   plUInt32 GetChosenClientCount() const { return m_uiClients; }
 
