@@ -61,7 +61,7 @@ public:
   static void SetCreatePlatformLobby(plWorld* pWorld, bool bCreate);
   static bool IsJoiningLobby(plWorld* pWorld);
 
-  /// "ENet" or "Platform".
+  /// "ENet", "Platform" or the name of a driver a plugin registered (plNetworkDriverRegistry).
   static void SetDriverType(plWorld* pWorld, plStringView sDriverType);
 };
 

@@ -113,7 +113,7 @@ public:
   plNetworkConfig(plNetworkConfig&& other) = default;
   plNetworkConfig& operator=(const plNetworkConfig& other) = default;
 
-  /// \brief Define the network driver that in use
+  /// \brief The built-in driver to use when m_sDriver is empty.
   plDriverTypeEnum::Enum m_DriverType = plDriverTypeEnum::ENet;
 
   /// \brief Maximum number of connections
@@ -151,6 +151,13 @@ public:
   /// \brief Network conditions this peer simulates on everything it sends and receives. While disabled, the peer follows
   /// the net_sim_* CVars instead.
   plNetworkSimulationSettings m_Simulation;
+
+  /// \brief The driver to use, by its name in plNetworkDriverRegistry; overrides m_DriverType when set. The
+  /// Networking.Driver CVar overrides both. After a peer starts, its config holds the driver it runs on.
+  plString m_sDriver;
+
+  /// \brief m_sDriver, or the name of m_DriverType when it is empty.
+  plStringView GetDriverName() const;
 };
 
 struct plNetworkConnectionState

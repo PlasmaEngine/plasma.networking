@@ -2,6 +2,7 @@
 
 #include <Core/Scripting/ScriptAttributes.h>
 #include <Core/World/World.h>
+#include <NetworkPlugin/Core/Driver/DriverRegistry.h>
 #include <NetworkPlugin/Scripting/ScriptExtensionClass_Networking.h>
 #include <NetworkPlugin/WorldModule/NetworkWorldModule.h>
 
@@ -420,25 +421,30 @@ void plScriptExtensionClass_Networking::SetCreatePlatformLobby(plWorld* pWorld, 
 
 void plScriptExtensionClass_Networking::SetDriverType(plWorld* pWorld, plStringView sDriverType)
 {
-  plDriverTypeEnum::Enum driverType;
-  if (sDriverType.IsEqual_NoCase("ENet"))
+  const plString sDriver = plNetworkDriverRegistry::GetRegisteredName(sDriverType);
+  if (sDriver.IsEmpty())
   {
-    driverType = plDriverTypeEnum::ENet;
-  }
-  else if (sDriverType.IsEqual_NoCase("Platform"))
-  {
-    driverType = plDriverTypeEnum::Platform;
-  }
-  else
-  {
-    plLog::Warning("Networking.SetDriverType: unknown driver '{}' (expected 'ENet' or 'Platform')", sDriverType);
+    plDynamicArray<plString> names;
+    plNetworkDriverRegistry::GetDriverNames(names);
+
+    plStringBuilder sNames;
+    for (const plString& sName : names)
+    {
+      sNames.AppendWithSeparator(", ", sName);
+    }
+
+    plLog::Warning("Networking.SetDriverType: unknown driver '{}' (registered: {})", sDriverType, sNames);
     return;
   }
 
   if (auto pModule = GetNetworkModule(pWorld, true))
   {
     plNetworkConfig config = pModule->GetNetworkConfig();
-    config.m_DriverType = driverType;
+    config.m_sDriver = sDriver;
+    if (sDriver == "Platform")
+      config.m_DriverType = plDriverTypeEnum::Platform;
+    else if (sDriver == "ENet")
+      config.m_DriverType = plDriverTypeEnum::ENet;
     pModule->SetNetworkConfig(config);
   }
 }

@@ -78,7 +78,44 @@ pSession->JoinSession(config);
 
 `LeaveSession()` also leaves the platform lobby the session created or joined. From scripts the same
 fields are exposed as `Networking.SetLobbyId`, `GetLobbyId`, `SetCreatePlatformLobby`,
-`SetDriverType("ENet"|"Platform")` and `IsJoiningLobby`.
+`SetDriverType("ENet"|"Platform"|<registered name>)` and `IsJoiningLobby`.
+
+## Network drivers
+
+A peer runs on one driver, picked by name from `plNetworkDriverRegistry`. `ENet` and `Platform` are
+built in; any plugin can add its own, so a driver can ship as its own package or live in a game's
+plugin. The peer takes the first of:
+
+1. The `Networking.Driver` CVar, when it is set. It applies to every new peer and can be given on the
+   command line: `-Networking.Driver MyDriver`.
+2. `plNetworkConfig::m_sDriver` (the `Driver` property).
+3. `plNetworkConfig::m_DriverType`.
+
+A name that isn't registered falls back to ENet with a warning. After the peer starts, its
+`m_Config.m_sDriver` holds the driver it runs on.
+
+A driver implements `plNetworkDriverInterface` and is registered when its plugin starts:
+
+```cpp
+#include <NetworkPlugin/Core/Driver/DriverRegistry.h>
+
+class MyDriver : public plNetworkDriverInterface
+{
+  plStringView GetDriverName() const override { return "MyDriver"; }
+  // Initalize, Listen, Connect, PopEvent, SendMessages, ...
+
+  // Optional: what a platform lobby advertises as this host's address. Clients get it as
+  // m_sServerAddress, with this driver selected. Empty advertises "<address>:<port>".
+  plString GetLocalSessionAddress() const override;
+};
+
+ON_CORESYSTEMS_STARTUP { plNetworkDriverRegistry::RegisterDriver<MyDriver>("MyDriver").IgnoreResult(); }
+ON_CORESYSTEMS_SHUTDOWN { plNetworkDriverRegistry::UnregisterDriver("MyDriver"); }
+```
+
+A driver package depends on `plasma.networking` and links `plNetworkPlugin`. Names are compared
+without case and can't be taken twice. Stop every peer on a driver before its plugin unloads.
+Network condition simulation (`net_sim_*`) wraps every driver, custom ones included.
 
 ## Building
 

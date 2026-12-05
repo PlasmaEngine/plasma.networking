@@ -47,6 +47,9 @@ the package SDK, and `plasma.networking.workspace.cs` lists it next to the plugi
 - `NetworkSimulatorTest.cpp` (`Simulator`) covers the network simulator: presets set through `net_sim_preset`, reordering
   without jitter, seeded decisions, reliable messages that are delayed but never lost, and per-peer conditions measured as
   round-trip time.
+- `NetworkDriverRegistryTest.cpp` (`DriverRegistry`) covers `plNetworkDriverRegistry`: the built-in drivers, registering
+  and unregistering a user driver, a host and client connected on it, the `Networking.Driver` override and the ENet
+  fallback for a name that isn't registered.
 - `NetworkFlowTest.cpp` runs spawn, despawn and ownership transfer (`SpawnAndOwnership`), late joins after runtime spawns
   (`LateJoin`), client-owned transforms and properties (`ClientOwnedState`) and level travel (`LevelTravel`), each on a
   host and on a dedicated server where both apply.

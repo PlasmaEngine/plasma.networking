@@ -51,6 +51,9 @@ public:
   plNetworkStats GetStats() const override;
   plNetworkStats GetStats(plNetworkConnection target) const override;
 
+  /// The signed-in local user (GetLocalUserAddress).
+  plString GetLocalSessionAddress() const override { return GetLocalUserAddress(); }
+
   /// Accepted forms: "user:<canonical id>", "<backend>:<native id>", or a bare native id (resolved
   /// against the hub's backend id). Returns an invalid id when nothing matches.
   static plPlatformUserId ParseUserAddress(plStringView sAddress);

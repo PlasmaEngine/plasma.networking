@@ -42,6 +42,7 @@ public:
 
   plNetworkStats GetStats() const override { return m_pTransport->GetStats(); }
   plNetworkStats GetStats(plNetworkConnection target) const override { return m_pTransport->GetStats(target); }
+  plString GetLocalSessionAddress() const override { return m_pTransport->GetLocalSessionAddress(); }
 
   plNetworkDriverInterface* GetTransport() const { return m_pTransport; }
   plNetworkSimulator& GetSimulator() { return m_Simulator; }

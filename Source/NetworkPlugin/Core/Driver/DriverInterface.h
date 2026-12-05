@@ -7,6 +7,8 @@ struct plNetworkConfig;
 
 /// \brief One transport connection owned by one plNetworkPeer.
 ///
+/// Implement this to add a driver, and register it with plNetworkDriverRegistry (see there).
+///
 /// Any number of drivers can live in one process (a host and its clients, or several sessions), because none of them
 /// share connection state:
 /// - A plNetworkWorldModule has at most one peer, a peer owns exactly one driver, and a driver owns one ENet host or one
@@ -55,5 +57,9 @@ public:
 
   virtual plNetworkStats GetStats() const = 0;
   virtual plNetworkStats GetStats(plNetworkConnection target) const = 0;
+
+  /// \brief Host side: the address a platform lobby advertises, which clients receive as plNetworkConfig::m_sServerAddress
+  /// together with this driver's name. Empty advertises the configured "<address>:<port>".
+  virtual plString GetLocalSessionAddress() const { return plString(); }
 
 };

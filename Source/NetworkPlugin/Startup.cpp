@@ -4,6 +4,10 @@
 #include <Core/ResourceManager/ResourceManager.h>
 #include <NetworkPlugin/Core/NetworkReplicationProfileResource.h>
 
+// DriverRegistry.cpp: the built-in drivers' entries, made here so they are not allocated by whoever asks first.
+void plNetworkDriverRegistry_Startup();
+void plNetworkDriverRegistry_Shutdown();
+
 
 // clang-format off
 PL_BEGIN_SUBSYSTEM_DECLARATION(Network, NetworkPluginStartup)
@@ -20,10 +24,12 @@ PL_BEGIN_SUBSYSTEM_DECLARATION(Network, NetworkPluginStartup)
     const plNetworkReplicationProfileResourceHandle hFallback = plResourceManager::CreateResource<plNetworkReplicationProfileResource>(
       "NetworkReplicationProfileFallback", plNetworkReplicationProfileDescriptor(), "Default network replication profile");
     plResourceManager::SetResourceTypeMissingFallback<plNetworkReplicationProfileResource>(hFallback);
+    plNetworkDriverRegistry_Startup();
   }
 
   ON_CORESYSTEMS_SHUTDOWN
   {
+    plNetworkDriverRegistry_Shutdown();
     plResourceManager::SetResourceTypeMissingFallback<plNetworkReplicationProfileResource>(plNetworkReplicationProfileResourceHandle());
     plNetworkReplicationProfileResource::CleanupDynamicPluginReferences();
   }

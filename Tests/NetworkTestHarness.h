@@ -305,6 +305,9 @@ namespace NetworkTestHarness
     plUInt32 m_uiGameVersion = 0;
     plUInt16 m_uiMessagePoolSize = 64;
 
+    /// \brief The driver this endpoint starts on, by registered name; empty uses ENet.
+    plString m_sDriver;
+
     enum class Role
     {
       Host,   ///< Server with a local player.
@@ -320,6 +323,7 @@ namespace NetworkTestHarness
       config.m_uiServerPort = uiPort;
       config.m_uiMessagePoolSize = m_uiMessagePoolSize;
       config.m_Simulation = m_Simulation;
+      config.m_sDriver = m_sDriver;
       m_pModule->SetNetworkConfig(config);
       m_pModule->SetGameVersion(m_uiGameVersion);
 

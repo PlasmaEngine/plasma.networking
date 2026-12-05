@@ -47,11 +47,20 @@ PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkConfig, 1, plRTTIDefaultAllocator<plNet
     PL_MEMBER_PROPERTY("CreatePlatformLobby", m_bCreatePlatformLobby)->AddAttributes(new plDefaultValueAttribute(false)),
     PL_MEMBER_PROPERTY("LobbyMaxMembers", m_uiLobbyMaxMembers)->AddAttributes(new plDefaultValueAttribute(0)),
     PL_MEMBER_PROPERTY("LobbyPublic", m_bLobbyPublic)->AddAttributes(new plDefaultValueAttribute(true)),
+    PL_MEMBER_PROPERTY("Driver", m_sDriver),
   }
   PL_END_PROPERTIES;
 }
 PL_END_DYNAMIC_REFLECTED_TYPE;
 // clang-format on
+
+plStringView plNetworkConfig::GetDriverName() const
+{
+  if (!m_sDriver.IsEmpty())
+    return m_sDriver;
+
+  return m_DriverType == plDriverTypeEnum::Platform ? "Platform" : "ENet";
+}
 
 PL_BEGIN_STATIC_REFLECTED_ENUM(plNetworkConnectionState, 1)
   PL_ENUM_CONSTANT(plNetworkConnectionState::Offline),

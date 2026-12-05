@@ -9,9 +9,7 @@
 #include <Foundation/Memory/PageAllocator.h>
 #include <Foundation/Threading/Mutex.h>
 
-#if BUILDSYSTEM_ENABLE_ENET_SUPPORT
-#include <NetworkPlugin/Core/Driver/enet/DriverEnet.h>
-#endif
+#include <NetworkPlugin/Core/Driver/DriverRegistry.h>
 #include <NetworkPlugin/Core/Driver/platform/DriverPlatform.h>
 #include <NetworkPlugin/Core/Driver/simulated/DriverSimulated.h>
 
@@ -21,20 +19,43 @@ namespace
 {
   plMutex s_PeersMutex;
 
-  plNetworkDriverInterface* CreateDriver(plDriverTypeEnum::Enum driverType)
+  /// The registered name of the driver a peer with this config runs on: the CVar override, then the config.
+  plString ResolveDriverName(const plNetworkConfig& config)
   {
-    switch (driverType)
+    const plString sOverride = plNetworkDriverRegistry::GetDriverOverride();
+    const plStringView sRequested = sOverride.IsEmpty() ? config.GetDriverName() : plStringView(sOverride);
+
+    plString sName = plNetworkDriverRegistry::GetRegisteredName(sRequested);
+    if (sName.IsEmpty())
     {
-#if BUILDSYSTEM_ENABLE_ENET_SUPPORT
-      case plDriverTypeEnum::ENet:
-        return PL_DEFAULT_NEW(plDriverEnet);
-#endif
-      case plDriverTypeEnum::Platform:
-        return PL_DEFAULT_NEW(plDriverPlatform);
-      default:
-        plLog::Error("No network driver enabled");
-        return nullptr;
+      plLog::Warning("PL Net: Network driver '{}' is not registered, falling back to the ENet driver", sRequested);
+      sName = "ENet";
     }
+    else if (!sOverride.IsEmpty())
+    {
+      plLog::Info("PL Net: Networking.Driver selects the '{}' driver", sName);
+    }
+
+    return sName;
+  }
+
+  /// Records the driver a peer runs on in its config, so the session advertises it and scripts can read it back.
+  void SetDriver(plNetworkConfig& ref_config, plStringView sName)
+  {
+    ref_config.m_sDriver = sName;
+    if (sName.IsEqual_NoCase("Platform"))
+      ref_config.m_DriverType = plDriverTypeEnum::Platform;
+    else if (sName.IsEqual_NoCase("ENet"))
+      ref_config.m_DriverType = plDriverTypeEnum::ENet;
+  }
+
+  plNetworkDriverInterface* CreateDriver(plStringView sName)
+  {
+    plNetworkDriverInterface* pDriver = plNetworkDriverRegistry::CreateDriver(sName);
+    if (pDriver == nullptr)
+      plLog::Error("PL Net: Network driver '{}' could not be created", sName);
+
+    return pDriver;
   }
 } // namespace
 
@@ -47,7 +68,9 @@ plResult plNetworkPeer::Initialize(const plNetworkConfig& config)
   if (config.m_uiMessageSize == 0 || config.m_uiMessagePoolSize == 0 || config.m_uiConnectionLimit == 0)
     return PL_FAILURE;
 
-  plNetworkDriverInterface* pTransport = CreateDriver(m_Config.m_DriverType);
+  SetDriver(m_Config, ResolveDriverName(config));
+
+  plNetworkDriverInterface* pTransport = CreateDriver(m_Config.m_sDriver);
   if (!pTransport)
   {
     return PL_FAILURE;
@@ -65,21 +88,23 @@ plResult plNetworkPeer::Initialize(const plNetworkConfig& config)
   {
     // The Platform driver needs a backend with a transport; without one the peer runs on ENet instead. A transport that
     // another peer in this process holds is not missing, so that peer fails instead of opening an ENet socket.
-    const bool bTransportInUse = m_Config.m_DriverType == plDriverTypeEnum::Platform && static_cast<plDriverPlatform*>(pTransport)->IsTransportInUse();
+    const bool bPlatform = m_Config.m_sDriver == "Platform";
+    const bool bTransportInUse = bPlatform && static_cast<plDriverPlatform*>(pTransport)->IsTransportInUse();
     if (bTransportInUse)
     {
       plLog::Error("PL Net: Failed to initialize network driver: the platform transport belongs to another peer");
     }
-    else if (m_Config.m_DriverType == plDriverTypeEnum::Platform)
+    else if (bPlatform)
     {
       plLog::Warning("PL Net: Platform transport unavailable, falling back to the ENet driver");
       pTransport->Shutdown();
       PL_DEFAULT_DELETE(pTransport);
-      m_Config.m_DriverType = plDriverTypeEnum::ENet;
-      pTransport = CreateDriver(m_Config.m_DriverType);
+      SetDriver(m_Config, "ENet");
+      pTransport = CreateDriver(m_Config.m_sDriver);
     }
 
-    if (bTransportInUse || !pTransport || pTransport->Initalize(this, m_Config).Failed())
+    // Any other driver that fails to initialize fails the peer: it was asked for by name.
+    if (bTransportInUse || !bPlatform || !pTransport || pTransport->Initalize(this, m_Config).Failed())
     {
       if (!bTransportInUse)
         plLog::Error("PL Net: Failed to initialize network driver");

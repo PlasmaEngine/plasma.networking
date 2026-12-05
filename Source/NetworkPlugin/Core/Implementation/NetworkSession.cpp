@@ -1,6 +1,7 @@
 #include <NetworkPlugin/NetworkPluginPCH.h>
 
-#include <NetworkPlugin/Core/Driver/platform/DriverPlatform.h>
+#include <NetworkPlugin/Core/Driver/DriverInterface.h>
+#include <NetworkPlugin/Core/Driver/DriverRegistry.h>
 #include <NetworkPlugin/Core/NetworkLevelManager.h>
 #include <NetworkPlugin/Core/NetworkMessages.h>
 #include <NetworkPlugin/Core/NetworkSession.h>
@@ -13,11 +14,6 @@ namespace
 {
   constexpr const char* s_szLobbyAddressKey = "session_address";
   constexpr const char* s_szLobbyDriverKey = "session_driver";
-
-  plStringView DriverName(plDriverTypeEnum::Enum driverType)
-  {
-    return driverType == plDriverTypeEnum::Platform ? "Platform" : "ENet";
-  }
 } // namespace
 
 plNetworkSession::plNetworkSession()
@@ -156,7 +152,7 @@ void plNetworkSession::Update()
 
   SetSessionState(plNetworkSessionState::Lobby);
 
-  plLog::Info("PL Net Session: Joining session from lobby '{}' at '{}' via {}.", m_LobbyId.m_sId, m_PendingConfig.m_sServerAddress, DriverName(m_PendingConfig.m_DriverType));
+  plLog::Info("PL Net Session: Joining session from lobby '{}' at '{}' via {}.", m_LobbyId.m_sId, m_PendingConfig.m_sServerAddress, m_PendingConfig.GetDriverName());
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -260,12 +256,12 @@ void plNetworkSession::OnLobbyCreated(const plPlatformOperation& op)
   if (pHub != nullptr)
   {
     const plString sAddress = BuildLocalSessionAddress();
-    const plDriverTypeEnum::Enum driverType = m_pNetworkModule && m_pNetworkModule->GetPeer() ? m_pNetworkModule->GetPeer()->m_Config.m_DriverType : plDriverTypeEnum::ENet;
+    const plStringView sDriver = m_pNetworkModule && m_pNetworkModule->GetPeer() ? m_pNetworkModule->GetPeer()->m_Config.GetDriverName() : plStringView("ENet");
 
     pHub->Lobbies().SetAttribute(s_szLobbyAddressKey, sAddress);
-    pHub->Lobbies().SetAttribute(s_szLobbyDriverKey, DriverName(driverType));
+    pHub->Lobbies().SetAttribute(s_szLobbyDriverKey, sDriver);
 
-    plLog::Info("PL Net Session: Platform lobby '{}' created, advertising '{}' via {}.", m_LobbyId.m_sId, sAddress, DriverName(driverType));
+    plLog::Info("PL Net Session: Platform lobby '{}' created, advertising '{}' via {}.", m_LobbyId.m_sId, sAddress, sDriver);
   }
 }
 
@@ -315,14 +311,27 @@ void plNetworkSession::OnLobbyJoined(const plPlatformOperation& op)
     return;
   }
 
-  if (sDriver.IsEqual_NoCase("Platform"))
+  // A lobby without a driver attribute comes from a host that only knew ENet.
+  if (!sDriver.IsEmpty() && !sDriver.IsEqual_NoCase("ENet"))
   {
-    m_PendingConfig.m_DriverType = plDriverTypeEnum::Platform;
+    if (!plNetworkDriverRegistry::IsDriverRegistered(sDriver))
+    {
+      plLog::Error("PL Net Session: Lobby '{}' runs on the network driver '{}', which is not registered here.", m_LobbyId.m_sId, sDriver);
+      m_bJoiningLobby = false;
+      LeavePlatformLobby();
+      SetSessionState(plNetworkSessionState::None);
+      return;
+    }
+
+    // The driver reads its own address format, as the host's driver wrote it.
+    m_PendingConfig.m_DriverType = sDriver.IsEqual_NoCase("Platform") ? plDriverTypeEnum::Platform : plDriverTypeEnum::ENet;
+    m_PendingConfig.m_sDriver = sDriver;
     m_PendingConfig.m_sServerAddress = sAddress;
   }
   else
   {
     m_PendingConfig.m_DriverType = plDriverTypeEnum::ENet;
+    m_PendingConfig.m_sDriver.Clear();
 
     // "<host>:<port>"; a missing or unparsable port keeps the configured one.
     const char* szPortSeparator = sAddress.FindLastSubString(":");
@@ -375,9 +384,11 @@ void plNetworkSession::LeavePlatformLobby()
 plString plNetworkSession::BuildLocalSessionAddress() const
 {
   const plNetworkPeer* pPeer = m_pNetworkModule ? m_pNetworkModule->GetPeer() : nullptr;
-  if (pPeer != nullptr && pPeer->m_Config.m_DriverType == plDriverTypeEnum::Platform)
+  if (pPeer != nullptr && pPeer->GetDriver() != nullptr)
   {
-    return plDriverPlatform::GetLocalUserAddress();
+    plString sDriverAddress = pPeer->GetDriver()->GetLocalSessionAddress();
+    if (!sDriverAddress.IsEmpty())
+      return sDriverAddress;
   }
 
   // The configured bind address as given; "any"/"127.0.0.1" is not reachable by remote clients.
