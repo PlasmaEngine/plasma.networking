@@ -1,42 +1,159 @@
 #pragma once
 
 #include <EditorUi/Content.h>
+#include <EditorUi/Runtime.h>
+#include <Foundation/Types/SharedPtr.h>
+#include <Foundation/Types/UniquePtr.h>
 #include <GameUiPlugin/Elements/UiDrawList.h>
 #include <GameUiPlugin/Resources/UiDocumentResource.h>
+#include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
 
-/// \brief The network profiler of a running Play Scenario ("Panel.NetworkProfiler").
+class plEditorUiTable;
+class plEditorUiTabs;
+class plEditorUiSearchField;
+struct plEditorUiTableEvent;
+struct plEditorUiSearchFieldEvent;
+struct plEditorUiPointerEvent;
+
+/// \brief The network profiler ("Panel.NetworkProfiler"): what an instance of a Play Scenario, or a saved capture,
+/// sent and received, and what stands out.
 ///
-/// The instances are listed on the left. For the selected one it draws what it sent and received per second over the last
-/// minute, the transport's overhead, the updates the bandwidth budget held back, and the top senders and receivers of the
-/// last five seconds by category, component or RPC, and object. The buttons change the instance's simulated conditions,
-/// add a lag spike, or disconnect a client, through the instance's admin console. The numbers come from the instance's
-/// status file, which its network profiler fills every two seconds; when the session ends each instance writes its last
-/// minute to a .plNetCapture file with a JSON summary.
+/// The instances are listed on the left, with Open capture under them. For the one selected the panel shows its whole
+/// capture: the instance saves it (net.profile save, over its admin console) once a second while Live is on, the panel
+/// loads it on a worker thread and analyses it with plNetworkProfileAnalysis. An instance that ended shows the capture
+/// it wrote; Open capture shows any .plNetCapture.
+///
+/// At the top, a summary strip (rates, round trip, loss, overhead, budget holds, messages) and a timeline: sent above
+/// the axis and received below, stacked by category, the worst round trip as a line, amber ticks where the budget held
+/// updates back and red ticks where packets were lost. Hovering shows a second's numbers; dragging selects a range,
+/// which everything else then shows; a double-click clears it. Below, tabs: Findings (each with Show, which selects the
+/// row and range it is about), Objects, Components, RPCs, Connections and Categories as sortable, filtered tables. The
+/// toolbar pauses the view, picks the window, changes the instance's conditions, adds a lag spike, disconnects a client
+/// and saves the capture.
 class plNetworkProfilerPanel : public plEditorUiContent
 {
 public:
   plNetworkProfilerPanel();
+  ~plNetworkProfilerPanel();
 
   static constexpr const char* PanelId = "Panel.NetworkProfiler";
 
   static void Register();
   static void Unregister();
 
+  enum class Tab : plUInt8
+  {
+    Findings,
+    Objects,
+    Components,
+    Rpcs,
+    Connections,
+    Categories,
+    Count
+  };
+
 protected:
   virtual void OnUiUpdate() override;
   virtual void OnUiEvent(const plMsgUiEvent& event) override;
+  virtual void OnPointerLeft() override;
 
 private:
+  class Adapter;
+  friend class Adapter;
+  struct PullJob;
+
   void BuildDocument();
-  plUiDocumentResourceHandle BuildRowTemplate();
-  void Refresh();
+  plUiDocumentResourceHandle BuildInstanceRowTemplate();
+  plUiDocumentResourceHandle BuildFindingRowTemplate(float fWidth);
+  void SetTableColumns();
+
+  /// The instance list, the toolbar's state, the findings list and the tab counts.
+  void RefreshBindings();
+
+  /// Analyses the capture over the selected range or the window, then refreshes the tables and draws.
+  void Analyze();
   void Draw();
+  void DrawSummary(const plRectFloat& area);
+  void DrawTimeline(const plRectFloat& area);
+  void DrawLegend(const plRectFloat& area);
+
+  /// Every quarter second: takes a finished pull, follows the instances and starts the next pull.
+  void Tick();
+  void UpdateSource();
+  void StartPull();
+  void FinishPull();
+  void LoadFile(plStringView sFile);
+  void SelectInstance(plUInt32 uiInstance);
+  void ShowFinding(plUInt32 uiFinding);
+  void SetTab(Tab tab);
+
   void RunCommand(plStringView sCommand);
+  void SaveCapture();
+  void OpenCapture();
+
+  void OnPointer(const plEditorUiPointerEvent& event);
+  void OnTableEvent(const plEditorUiTableEvent& e);
+  void OnSearchEvent(const plEditorUiSearchFieldEvent& e);
+  void OnTabChanged(plUInt32 uiTab);
+
+  /// The analysed range: the selection, or the window's last seconds of the capture; both 0 for all of it.
+  void GetRange(double& out_fFrom, double& out_fTo) const;
+
+  /// The capture time under a horizontal position in the drawing, clamped to the timeline.
+  double TimeAt(float x) const;
+
+  /// The timeline's second under a horizontal position in the drawing, or -1.
+  plInt32 SecondAt(float x) const;
+
+  /// Where the numbers come from, for the toolbar.
+  plString GetSourceText() const;
+
+  enum class Source : plUInt8
+  {
+    None,
+    Instance, ///< m_uiSelected, live while it runs, its capture file once it ended
+    File,     ///< m_sFile
+  };
+
+  Source m_Source = Source::None;
+  plUInt32 m_uiSelected = 0;
+  plTime m_SelectedLaunched; ///< tells a new session's instance from the one selected
+  plString m_sFile;          ///< the capture file shown (Source::File, or the ended instance's)
+
+  plNetworkProfileCapture m_Capture;
+  plNetworkProfileAnalysis m_Analysis;
+  bool m_bLive = true;
+  plUInt32 m_uiWindowSeconds = 60;
+  bool m_bHasSelection = false;
+  double m_fSelectFrom = 0.0;
+  double m_fSelectTo = 0.0;
+  double m_fDragStart = -1.0;  ///< capture time where a drag in the timeline began; below 0: none
+  plInt32 m_iHoverSecond = -1; ///< index into the analysis' seconds
+
+  plSharedPtr<PullJob> m_pPull; ///< the capture being fetched
+  plTime m_LastPull;
+  plString m_sPullError;
+
+  Tab m_Tab = Tab::Findings;
+  plUniquePtr<Adapter> m_pAdapter;
+  plUniquePtr<plEditorUiTable> m_pTable;
+  plUniquePtr<plEditorUiTabs> m_pTabs;
+  plUniquePtr<plEditorUiSearchField> m_pSearch;
+  plString m_sFilter;
+  plString m_sSelectKey; ///< the row Show asked for, selected once the table has it
+  plString m_sTabCounts; ///< the counts the tabs were built with
 
   bool m_bBuilt = false;
+  plVec2 m_vBuiltSize = plVec2::MakeZero();
   plUInt32 m_uiSeenVersion = 0;
-  plUInt32 m_uiSelected = 0;
-  plVec2 m_vDrawnSize = plVec2::MakeZero();
   plString m_sLastReply;
+  plRectFloat m_CanvasRect = plRectFloat(0, 0, 0, 0); ///< the drawing, in surface units
+  plRectFloat m_PlotRect = plRectFloat(0, 0, 0, 0);   ///< the timeline's bars, in drawing units
   plUiDrawListWriter m_Writer;
+
+  plEditorUiTimerGroup m_Timers;
+  plEventSubscriptionID m_PointerSubscription = 0;
+  plEventSubscriptionID m_TableSubscription = 0;
+  plEventSubscriptionID m_SearchSubscription = 0;
+  plEventSubscriptionID m_TabSubscription = 0;
 };

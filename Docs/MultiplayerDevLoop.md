@@ -127,16 +127,61 @@ one check per message.
 It is on when a process is started with `-net.profile`, when `Networking.Profiler.Enabled` is set, or after
 `net.profile on`. Every Play Scenario instance runs with it.
 
-The **Network Profiler** panel shows the selected instance of a running scenario:
+### The Network Profiler panel
 
-- what it sent and received per second over the last minute;
-- the transport's overhead, the budget's held-back updates and lost packets;
-- its top five senders and receivers of the last five seconds;
-- buttons that set the instance's conditions (**Ideal**, **LAN**, **Broadband**, **Mobile 4G**, **Bad**), add a
-  **Lag spike** (500 ms for two seconds), or **Disconnect** a client.
+The panel lists the scenario's instances on the left. For the one you select it shows that instance's whole capture.
+While the instance runs, the capture is refreshed once a second: the panel asks the instance to save it over the admin
+console. Once the instance has ended, the panel shows the final capture the instance wrote. **Open capture…** under the
+list shows any saved `.plNetCapture`.
 
-When an instance ends, the panel names its capture file. A `.plNetCapture` holds the minute's samples; the `.json`
-beside it is a summary for scripts and CI: totals, the top entries and the connection statistics.
+The toolbar:
+
+| Control | What it does |
+|---|---|
+| **Live** / **Paused** | Live fetches the capture every second; Paused keeps what the panel shows, so you can study it. |
+| **10 s**, **30 s**, **60 s** | Shows the capture's last seconds. A range you drag in the timeline replaces this. |
+| **Ideal**, **LAN**, **Broadband**, **Mobile 4G**, **Bad** | Sets the instance's network conditions while it runs. |
+| **Lag spike** | Adds 500 ms of delay to everything the instance sends and receives, for two seconds. |
+| **Disconnect** | Drops a client's connection to its server. |
+| **Save capture…** | Saves the capture shown as a `.plNetCapture`, with its `.json` summary beside it. |
+
+Below the toolbar:
+
+- **The summary** gives the range's rates (sent, received, messages per second), the average message size, the round
+  trip (average and worst), the worst connection's packet loss, the transport's overhead and the updates the bandwidth
+  budget held back. A figure past its threshold is tinted.
+- **The timeline** covers the whole capture, one bar per second:
+  - Sent traffic is above the axis and received traffic below it, each stacked by category.
+  - The line is the worst round trip of each second, on its own scale at the right.
+  - Amber ticks along the top mark the seconds in which the budget held updates back.
+  - Red ticks along the bottom mark the seconds in which packets were lost.
+
+  Hover over a second to see its numbers. Drag across the timeline to select a range: the summary, the findings and the
+  tables then cover only that range. Double-click clears the selection. Seconds outside the range are dimmed.
+- **The tabs** below the timeline:
+  - **Findings** lists what stands out in the range, with problems first. **Show** opens the table and row a finding
+    is about, and selects its time range when it has one.
+  - **Objects**: traffic by object and component.
+  - **Components**: traffic by component type or message, summed over its objects.
+  - **RPCs**: calls per second by function and object.
+  - **Connections**: the round trip (average, median, worst), jitter, loss and overhead of each connection.
+  - **Categories**: traffic by category.
+
+  Every table can be sorted by any column and filtered by name. Column widths are remembered.
+
+| Finding | When |
+|---|---|
+| *X on Y is N% of the traffic* | One object's component or message carries a quarter of the traffic or more. |
+| *X on N objects is N% of the traffic* | One component type carries 40% of the traffic or more. |
+| *The bandwidth budget held back N updates* | The budget deferred updates. Show selects the seconds in which it did. |
+| *X lost N% of its packets* | A connection lost 1% of its packets or more. |
+| *The round trip of X reached N ms* | A round trip of 150 ms or more that is at least twice the connection's median. |
+| *X is called N times a second* | One RPC on one object is called 30 times a second or more. |
+| *Transport overhead is N%* | Headers, acknowledgements and resends make up 40% of the bytes on the wire or more. |
+
+The share findings ignore ranges with less than 256 bytes of traffic per second. A `.plNetCapture` holds the
+capture's samples. The `.json` beside it is a summary for scripts and CI: totals, the top entries and the connection
+statistics.
 
 In the game, the bandwidth overlay (`Networking.DrawBandwidthStats`) lists the top senders of the last second too.
 

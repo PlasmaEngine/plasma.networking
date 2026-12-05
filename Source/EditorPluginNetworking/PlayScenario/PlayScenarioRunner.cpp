@@ -746,15 +746,22 @@ plResult plPlayScenarioRunner::SendCommand(plUInt32 uiInstance, plStringView sCo
     return PL_FAILURE;
   }
 
+  return RunAdminCommand(instance.m_uiAdminPort, m_sAdminToken, sCommand, out_sReply);
+}
+
+plResult plPlayScenarioRunner::RunAdminCommand(plUInt16 uiPort, plStringView sToken, plStringView sCommand, plStringBuilder& out_sReply)
+{
+  out_sReply.Clear();
+
 #if PL_ENABLED(PL_PLATFORM_WINDOWS)
-  static bool s_bWinsock = false;
-  if (!s_bWinsock)
+  // once per process, from whichever thread asks first
+  static const bool s_bWinsock = []()
   {
     WSADATA data;
-    if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
-      return PL_FAILURE;
-    s_bWinsock = true;
-  }
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  }();
+  if (!s_bWinsock)
+    return PL_FAILURE;
 
   SOCKET hSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (hSocket == INVALID_SOCKET)
@@ -768,11 +775,11 @@ plResult plPlayScenarioRunner::SendCommand(plUInt32 uiInstance, plStringView sCo
 
   sockaddr_in address = {};
   address.sin_family = AF_INET;
-  address.sin_port = htons(instance.m_uiAdminPort);
+  address.sin_port = htons(uiPort);
   inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
   if (connect(hSocket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
   {
-    out_sReply.SetFormat("The admin console of '{}' does not answer on port {}.", instance.m_Launch.m_sInstanceName, instance.m_uiAdminPort);
+    out_sReply.SetFormat("The admin console does not answer on port {}.", uiPort);
     return PL_FAILURE;
   }
 
@@ -811,7 +818,7 @@ plResult plPlayScenarioRunner::SendCommand(plUInt32 uiInstance, plStringView sCo
     return PL_FAILURE;
   }
 
-  if (!sendLine(plStringBuilder("auth ", m_sAdminToken)) || !readLine(sLine) || !sLine.StartsWith("OK"))
+  if (!sendLine(plStringBuilder("auth ", sToken)) || !readLine(sLine) || !sLine.StartsWith("OK"))
   {
     out_sReply = "The admin console refused the session's token.";
     return PL_FAILURE;
@@ -840,6 +847,8 @@ plResult plPlayScenarioRunner::SendCommand(plUInt32 uiInstance, plStringView sCo
   sendLine("exit");
   return bOk ? PL_SUCCESS : PL_FAILURE;
 #else
+  PL_IGNORE_UNUSED(uiPort);
+  PL_IGNORE_UNUSED(sToken);
   PL_IGNORE_UNUSED(sCommand);
   out_sReply = "The admin console is only reached from Windows.";
   return PL_FAILURE;

@@ -123,6 +123,15 @@ public:
   /// its admin console, and returns the reply's lines. Blocks for at most a second.
   plResult SendCommand(plUInt32 uiInstance, plStringView sCommand, plStringBuilder& out_sReply);
 
+  /// \brief SendCommand's connection on its own: any thread may run it, with the port and token it was given.
+  static plResult RunAdminCommand(plUInt16 uiPort, plStringView sToken, plStringView sCommand, plStringBuilder& out_sReply);
+
+  /// The session's admin token; empty when it could not be written.
+  const plString& GetAdminToken() const { return m_sAdminToken; }
+
+  /// Where the session's status files, window configurations and captures go.
+  const plString& GetStatusDirectory() const { return m_sStatusDirectory; }
+
   static plStringView GetStateName(State state);
 
   /// \brief "Dedicated server", "Listen server", "Client" or "Headless client".
