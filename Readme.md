@@ -6,6 +6,9 @@ replication. Moved out of the engine tree to be built and distributed as a packa
 Published as [`plasma.networking`](https://plasmaengine.github.io/PlasmaPackages/index.plPackageIndex)
 in the Plasma package registry.
 
+Running a server and several clients side by side (command-line sessions, Play Scenarios, the admin commands and the
+network profiler) is described in [Docs/MultiplayerDevLoop.md](Docs/MultiplayerDevLoop.md).
+
 ## Layout
 
 ```
@@ -15,7 +18,8 @@ Source/
   NetworkPlugin/            runtime -> plNetworkPlugin
   EditorPluginNetworking/   editor  -> plEditorPluginNetworking
 EditorIcons/                editor icons, registered as an icon folder by the editor plugin
-Tests/                      the network test suite, moved here with the code it exercises
+Tests/                      the network test suite, moved here with the code it exercises, and the multiplayer smoke test
+Docs/                       manual pages
 Configs/                    build rules for building against an installed engine SDK
 Branding/                   icon and banner
 ```
