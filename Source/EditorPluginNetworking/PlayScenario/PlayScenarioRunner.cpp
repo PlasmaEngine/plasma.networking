@@ -45,21 +45,6 @@ namespace
 
   const plTime s_TickInterval = plTime::MakeFromMilliseconds(250);
   const plTime s_ServerTimeout = plTime::MakeFromSeconds(60);
-
-  plStringView RoleName(plPlayScenarioRole::Enum role)
-  {
-    switch (role)
-    {
-      case plPlayScenarioRole::DedicatedServer:
-        return "Dedicated server";
-      case plPlayScenarioRole::ListenServer:
-        return "Listen server";
-      case plPlayScenarioRole::HeadlessClient:
-        return "Headless client";
-      default:
-        return "Client";
-    }
-  }
 } // namespace
 
 plPlayScenarioRunner::plPlayScenarioRunner()
@@ -326,7 +311,7 @@ plResult plPlayScenarioRunner::WriteWindowConfig(const Instance& instance, plUIn
 
   plWindowCreationDesc wnd;
   plStringBuilder sTitle;
-  sTitle.SetFormat("{} - {}", instance.m_Launch.m_sInstanceName, RoleName(instance.m_Launch.m_Role));
+  sTitle.SetFormat("{} - {}", instance.m_Launch.m_sInstanceName, plPlayScenarioRunner::GetRoleName(instance.m_Launch.m_Role));
   wnd.m_Title = sTitle;
   wnd.m_WindowMode = plWindowMode::WindowFixedResolution;
   wnd.m_iMonitor = static_cast<plInt8>(uiMonitor);
@@ -838,6 +823,21 @@ plStringView plPlayScenarioRunner::GetStateName(State state)
   return "";
 }
 
+plStringView plPlayScenarioRunner::GetRoleName(plPlayScenarioRole::Enum role)
+{
+  switch (role)
+  {
+    case plPlayScenarioRole::DedicatedServer:
+      return "Dedicated server";
+    case plPlayScenarioRole::ListenServer:
+      return "Listen server";
+    case plPlayScenarioRole::HeadlessClient:
+      return "Headless client";
+    default:
+      return "Client";
+  }
+}
+
 //////////////////////////////////////////////////////////////////////////
 // Panel
 
@@ -994,7 +994,7 @@ void plPlayScenarioPanel::Refresh()
     const bool bServer = instance.m_Launch.m_bIsServer;
     const bool bReady = bServer ? instance.m_bListening : instance.m_bConnected;
 
-    plStringBuilder sLine = RoleName(instance.m_Launch.m_Role);
+    plStringBuilder sLine = plPlayScenarioRunner::GetRoleName(instance.m_Launch.m_Role);
     sLine.Append(" \xC2\xB7 ", plPlayScenarioRunner::GetStateName(instance.m_State));
 
     if (instance.m_State == plPlayScenarioRunner::State::Running)

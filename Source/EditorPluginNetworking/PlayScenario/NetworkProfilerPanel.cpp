@@ -10,8 +10,8 @@
 namespace
 {
   constexpr float s_fListWidth = 190.0f;
-  constexpr float s_fToolbarHeight = 30.0f;
-  constexpr float s_fRowHeight = 34.0f;
+  constexpr float s_fProfilerToolbarHeight = 30.0f;
+  constexpr float s_fProfilerRowHeight = 34.0f;
   constexpr float s_fPad = 10.0f;
 
   const plHashedString s_sDrawingEntry = plMakeHashedString("Profiler.Drawing");
@@ -41,21 +41,6 @@ namespace
       out_sText.SetFormat("{} kB/s", plArgF(fBytesPerSecond / 1024.0, 1));
     else
       out_sText.SetFormat("{} B/s", plArgF(fBytesPerSecond, 0));
-  }
-
-  plStringView RoleName(plPlayScenarioRole::Enum role)
-  {
-    switch (role)
-    {
-      case plPlayScenarioRole::DedicatedServer:
-        return "dedicated server";
-      case plPlayScenarioRole::ListenServer:
-        return "listen server";
-      case plPlayScenarioRole::HeadlessClient:
-        return "headless client";
-      default:
-        return "client";
-    }
   }
 } // namespace
 
@@ -136,7 +121,7 @@ void plNetworkProfilerPanel::BuildDocument()
   listArea->m_vOffsets = plVec4(0, 0, s_fListWidth, 0);
   listArea->m_Color = Surface();
 
-  plUiItemList* list = List(listArea, "Profiler.Rows", BuildRowTemplate(), s_fRowHeight);
+  plUiItemList* list = List(listArea, "Profiler.Rows", BuildRowTemplate(), s_fProfilerRowHeight);
   list->m_Color = plColorGammaUB(0, 0, 0, 0);
 
   plUiPanel* rule = Panel(root);
@@ -147,13 +132,13 @@ void plNetworkProfilerPanel::BuildDocument()
   // conditions, lag spike, disconnect
   plUiPanel* toolbar = Panel(root);
   toolbar->m_vAnchorMax.y = 0;
-  toolbar->m_vOffsets = plVec4(s_fListWidth + 1, 0, -(s_fListWidth + 1), s_fToolbarHeight);
+  toolbar->m_vOffsets = plVec4(s_fListWidth + 1, 0, -(s_fListWidth + 1), s_fProfilerToolbarHeight);
   toolbar->m_Color = Surface();
 
   float x = 8.0f;
   plUiText* label = Text(toolbar, "Conditions");
   label->m_vAnchorMin = label->m_vAnchorMax = plVec2(0, 0);
-  label->m_vOffsets = plVec4(x, 0, 70, s_fToolbarHeight);
+  label->m_vOffsets = plVec4(x, 0, 70, s_fProfilerToolbarHeight);
   label->m_uiFontSize = FontSize - 2;
   label->m_Color = Muted();
   x += 72.0f;
@@ -189,7 +174,7 @@ void plNetworkProfilerPanel::BuildDocument()
 
   // the drawing: rates over time and the top senders
   plUiPanel* drawingArea = Panel(root);
-  Fill(drawingArea, plVec4(s_fListWidth + 1, s_fToolbarHeight + 1, 0, 0));
+  Fill(drawingArea, plVec4(s_fListWidth + 1, s_fProfilerToolbarHeight + 1, 0, 0));
   drawingArea->m_Color = plColorGammaUB(0, 0, 0, 0);
   plUiDrawList* drawing = DrawList(drawingArea, "Profiler.Canvas", s_sDrawingEntry.GetView());
   Fill(drawing);
@@ -220,7 +205,7 @@ void plNetworkProfilerPanel::Refresh()
 
     plStringBuilder sRate, sLine;
     FormatRate(fSent, sRate);
-    sLine.SetFormat("{} \xC2\xB7 {} \xC2\xB7 {} up", RoleName(instance.m_Launch.m_Role), plPlayScenarioRunner::GetStateName(instance.m_State), sRate);
+    sLine.SetFormat("{} \xC2\xB7 {} \xC2\xB7 {} up", plPlayScenarioRunner::GetRoleName(instance.m_Launch.m_Role), plPlayScenarioRunner::GetStateName(instance.m_State), sRate);
 
     plVariantDictionary data;
     data.Insert("Name", instance.m_Launch.m_sInstanceName);
@@ -247,7 +232,7 @@ void plNetworkProfilerPanel::Draw()
   const plVec2 surface = GetSurface()->GetLogicalSize();
   m_vDrawnSize = surface;
   const float fWidth = plMath::Max(surface.x - s_fListWidth - 1.0f, 100.0f);
-  const float fHeight = plMath::Max(surface.y - s_fToolbarHeight - 1.0f, 100.0f);
+  const float fHeight = plMath::Max(surface.y - s_fProfilerToolbarHeight - 1.0f, 100.0f);
 
   plPlayScenarioRunner* pRunner = plPlayScenarioRunner::GetSingleton();
   const auto& instances = pRunner->GetInstances();

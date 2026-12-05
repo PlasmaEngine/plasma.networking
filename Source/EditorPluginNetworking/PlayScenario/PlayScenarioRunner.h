@@ -114,6 +114,9 @@ public:
 
   static plStringView GetStateName(State state);
 
+  /// \brief "Dedicated server", "Listen server", "Client" or "Headless client".
+  static plStringView GetRoleName(plPlayScenarioRole::Enum role);
+
 private:
   void Broadcast();
   void Tick();
