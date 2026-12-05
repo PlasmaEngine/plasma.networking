@@ -77,6 +77,27 @@ public:
     bool m_bConnected = false;
     bool m_bListening = false;
     double m_fRttMs = 0.0;
+
+    // the network profiler's part of the status file ("netProfile")
+    struct Traffic
+    {
+      plString m_sCategory;
+      plString m_sName;
+      plString m_sObject;
+      double m_fBytesPerSecond = 0.0;
+    };
+
+    plDynamicArray<plUInt32> m_SentBytesPerSecond;     ///< the last minute, oldest first
+    plDynamicArray<plUInt32> m_ReceivedBytesPerSecond;
+    plHybridArray<Traffic, 5> m_TopSent;               ///< over the last five seconds
+    plHybridArray<Traffic, 5> m_TopReceived;
+    double m_fOverheadShare = 0.0;                     ///< the transport's share of what went over the wire
+    plUInt32 m_uiBudgetSkips = 0;
+    plUInt32 m_uiPacketsLost = 0;
+
+    plUInt16 m_uiAdminPort = 0;  ///< the instance's admin console (127.0.0.1, token protected)
+    plString m_sCaptureFile;     ///< written when the instance's session ends (-net.profile)
+    plUInt64 m_uiStatusHash = 0; ///< of the status file last read
   };
 
   const plDynamicArray<Instance>& GetInstances() const { return m_Instances; }
@@ -86,6 +107,10 @@ public:
 
   /// Fires on the main thread after a start, a stop, a status change or a new current scenario.
   plEvent<const plPlayScenarioRunner&> m_ChangedEvent;
+
+  /// \brief Runs an admin command on a running instance ("net.sim mobile4g", "net.spike 500 2", "net.disconnect") over
+  /// its admin console, and returns the reply's lines. Blocks for at most a second.
+  plResult SendCommand(plUInt32 uiInstance, plStringView sCommand, plStringBuilder& out_sReply);
 
   static plStringView GetStateName(State state);
 
@@ -102,6 +127,8 @@ private:
   plDynamicArray<Instance> m_Instances;
   plPlayScenarioDesc m_Desc;
   plString m_sStatusDirectory;
+  plString m_sAdminToken;
+  plString m_sAdminTokenFile;
   plString m_sCurrentScenario = "builtin:dedicated";
   plTime m_ServerLaunched;
   bool m_bClientsReleased = false;

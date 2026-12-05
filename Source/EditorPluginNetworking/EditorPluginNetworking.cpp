@@ -1,5 +1,6 @@
 #include <EditorPluginNetworking/EditorPluginNetworkingPCH.h>
 
+#include <EditorPluginNetworking/PlayScenario/NetworkProfilerPanel.h>
 #include <EditorPluginNetworking/PlayScenario/PlayScenarioActions.h>
 #include <EditorPluginNetworking/PlayScenario/PlayScenarioRunner.h>
 #include <EditorPluginNetworking/PropertyGrid/ReplicationRowDecorator.h>
@@ -50,6 +51,7 @@ PL_PLUGIN_ON_LOADED()
 
   s_pPlayScenarioRunner = PL_DEFAULT_NEW(plPlayScenarioRunner);
   plPlayScenarioPanel::Register();
+  plNetworkProfilerPanel::Register();
   plPlayScenarioActions::RegisterActions();
   plPlayScenarioActions::MapActions();
 }
@@ -57,6 +59,7 @@ PL_PLUGIN_ON_LOADED()
 PL_PLUGIN_ON_UNLOADED()
 {
   plPlayScenarioActions::UnregisterActions();
+  plNetworkProfilerPanel::Unregister();
   plPlayScenarioPanel::Unregister();
 
   // ends every instance that still runs

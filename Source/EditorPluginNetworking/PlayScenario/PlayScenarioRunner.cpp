@@ -1,5 +1,11 @@
 #include <EditorPluginNetworking/EditorPluginNetworkingPCH.h>
 
+#if PL_ENABLED(PL_PLATFORM_WINDOWS)
+#  include <Foundation/Basics/Platform/Win/IncludeWindows.h>
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#endif
+
 #include <Core/System/Window.h>
 #include <EditorFramework/Assets/AssetCurator.h>
 #include <EditorFramework/EditorApp/EditorApp.h>
@@ -221,6 +227,33 @@ plResult plPlayScenarioRunner::Start(plStringView sScenarioKey, plDocument* pDoc
     }
     context.m_sStatusDirectory = sStatusDir;
     m_sStatusDirectory = sStatusDir;
+
+    // a fresh token per session for the instances' admin consoles, which only listen on this machine
+    plStringBuilder sToken;
+    for (plUInt32 i = 0; i < 2; ++i)
+    {
+      plStringBuilder sPart;
+      plConversionUtils::ToString(plUuid::MakeUuid(), sPart);
+      sToken.Append(sPart);
+    }
+    sToken.ReplaceAll("-", "");
+    sToken.ReplaceAll("{", "");
+    sToken.ReplaceAll("}", "");
+    sToken.Append("\n");
+
+    m_sAdminTokenFile = plStringBuilder(sStatusDir, "/admin.token");
+    plOSFile tokenFile;
+    if (tokenFile.Open(m_sAdminTokenFile, plFileOpenMode::Write).Succeeded() && tokenFile.Write(sToken.GetData(), sToken.GetElementCount()).Succeeded())
+    {
+      sToken.Trim("\n");
+      m_sAdminToken = sToken;
+    }
+    else
+    {
+      m_sAdminToken.Clear();
+      m_sAdminTokenFile.Clear();
+      plLog::Warning("Play Scenario: the admin token cannot be written; the profiler's conditions and the lag spike are not available.");
+    }
   }
 
   context.m_CommonArguments.PushBack("-profile");
@@ -330,8 +363,25 @@ void plPlayScenarioRunner::Launch(Instance& ref_instance)
     }
   }
 
-  // console output arrives on the group's reader threads; the tick hands it to the log
   const plUInt32 uiIndex = static_cast<plUInt32>(&ref_instance - m_Instances.GetData());
+
+  // the admin console the profiler panel talks to, and the traffic capture written when the session ends
+  if (!m_sAdminTokenFile.IsEmpty() && m_Desc.m_uiPort + 100u + uiIndex <= 0xFFFFu)
+  {
+    ref_instance.m_uiAdminPort = static_cast<plUInt16>(m_Desc.m_uiPort + 100u + uiIndex);
+    plStringBuilder sPort;
+    sPort.SetFormat("{}", ref_instance.m_uiAdminPort);
+    opt.m_Arguments.PushBack("-admin.port");
+    opt.m_Arguments.PushBack(sPort);
+    opt.m_Arguments.PushBack("-admin.tokenfile");
+    opt.m_Arguments.PushBack(m_sAdminTokenFile);
+  }
+
+  ref_instance.m_sCaptureFile = plStringBuilder(m_sStatusDirectory, "/", ref_instance.m_Launch.m_sInstanceName, ".plNetCapture");
+  opt.m_Arguments.PushBack("-net.profile");
+  opt.m_Arguments.PushBack(ref_instance.m_sCaptureFile);
+
+  // console output arrives on the group's reader threads; the tick hands it to the log
   opt.m_onStdOut = [this, uiIndex](plStringView sText)
   {
     PL_LOCK(m_LogMutex);
@@ -370,13 +420,25 @@ void plPlayScenarioRunner::ReadStatus(Instance& ref_instance)
   if (ref_instance.m_Launch.m_sStatusFile.IsEmpty())
     return;
 
-  plFileReader file;
-  if (file.Open(ref_instance.m_Launch.m_sStatusFile).Failed())
+  plDynamicArray<plUInt8> content;
+  {
+    plOSFile file;
+    if (file.Open(ref_instance.m_Launch.m_sStatusFile, plFileOpenMode::Read).Failed())
+      return;
+    file.ReadAll(content);
+  }
+
+  // the instance rewrites it every two seconds; the tick reads it more often
+  const plUInt64 uiHash = plHashingUtils::xxHash64(content.GetData(), content.GetCount());
+  if (uiHash == ref_instance.m_uiStatusHash)
     return;
 
+  plRawMemoryStreamReader reader(content.GetData(), content.GetCount());
   plJSONReader json;
-  if (json.Parse(file).Failed() || json.GetTopLevelElementType() != plJSONReader::ElementType::Dictionary)
-    return;
+  if (json.Parse(reader).Failed() || json.GetTopLevelElementType() != plJSONReader::ElementType::Dictionary)
+    return; // caught while it was being written: the next tick reads it again
+
+  ref_instance.m_uiStatusHash = uiHash;
 
   const plVariantDictionary& root = json.GetTopLevelObject();
 
@@ -407,6 +469,57 @@ void plPlayScenarioRunner::ReadStatus(Instance& ref_instance)
     ref_instance.m_bConnected = pConnected != nullptr && pConnected->IsA<bool>() && pConnected->Get<bool>();
     ref_instance.m_bListening = pListening != nullptr && pListening->IsA<bool>() && pListening->Get<bool>();
     ref_instance.m_fRttMs = pRtt != nullptr && pRtt->IsNumber() ? pRtt->ConvertTo<double>() : 0.0;
+  }
+
+  if (const plVariant* pProfile = root.GetValue("netProfile"); pProfile != nullptr && pProfile->IsA<plVariantDictionary>())
+  {
+    const plVariantDictionary& profile = pProfile->Get<plVariantDictionary>();
+
+    auto readSeries = [&](const char* szKey, plDynamicArray<plUInt32>& out_series)
+    {
+      out_series.Clear();
+      const plVariant* pArray = profile.GetValue(szKey);
+      if (pArray == nullptr || !pArray->IsA<plVariantArray>())
+        return;
+      for (const plVariant& value : pArray->Get<plVariantArray>())
+        out_series.PushBack(value.IsNumber() ? value.ConvertTo<plUInt32>() : 0u);
+    };
+
+    auto readTop = [&](const char* szKey, plHybridArray<Instance::Traffic, 5>& out_top)
+    {
+      out_top.Clear();
+      const plVariant* pArray = profile.GetValue(szKey);
+      if (pArray == nullptr || !pArray->IsA<plVariantArray>())
+        return;
+      for (const plVariant& value : pArray->Get<plVariantArray>())
+      {
+        if (!value.IsA<plVariantDictionary>() || out_top.GetCount() == 5)
+          continue;
+
+        const plVariantDictionary& entry = value.Get<plVariantDictionary>();
+        Instance::Traffic& traffic = out_top.ExpandAndGetRef();
+        if (const plVariant* p = entry.GetValue("category"); p != nullptr && p->IsA<plString>())
+          traffic.m_sCategory = p->Get<plString>();
+        if (const plVariant* p = entry.GetValue("name"); p != nullptr && p->IsA<plString>())
+          traffic.m_sName = p->Get<plString>();
+        if (const plVariant* p = entry.GetValue("object"); p != nullptr && p->IsA<plString>())
+          traffic.m_sObject = p->Get<plString>();
+        if (const plVariant* p = entry.GetValue("bps"); p != nullptr && p->IsNumber())
+          traffic.m_fBytesPerSecond = p->ConvertTo<double>();
+      }
+    };
+
+    readSeries("sentBps", ref_instance.m_SentBytesPerSecond);
+    readSeries("receivedBps", ref_instance.m_ReceivedBytesPerSecond);
+    readTop("topSent", ref_instance.m_TopSent);
+    readTop("topReceived", ref_instance.m_TopReceived);
+    const plVariant* pOverhead = profile.GetValue("overheadShare");
+    ref_instance.m_fOverheadShare = pOverhead != nullptr && pOverhead->IsNumber() ? pOverhead->ConvertTo<double>() : 0.0;
+    ref_instance.m_uiBudgetSkips = static_cast<plUInt32>(plMath::Max(getInt(profile, "budgetSkips", 0), 0));
+    ref_instance.m_uiPacketsLost = static_cast<plUInt32>(plMath::Max(getInt(profile, "packetsLost", 0), 0));
+
+    // the profile changes every heartbeat
+    ++m_uiVersion;
   }
 
   if (ref_instance.m_State == State::Starting)
@@ -587,6 +700,120 @@ void plPlayScenarioRunner::StopAll()
 
   ++m_uiVersion;
   Broadcast();
+}
+
+plResult plPlayScenarioRunner::SendCommand(plUInt32 uiInstance, plStringView sCommand, plStringBuilder& out_sReply)
+{
+  out_sReply.Clear();
+
+  if (uiInstance >= m_Instances.GetCount())
+    return PL_FAILURE;
+
+  const Instance& instance = m_Instances[uiInstance];
+  if (instance.m_uiAdminPort == 0 || m_sAdminToken.IsEmpty() || instance.m_State != State::Running)
+  {
+    out_sReply = "The instance is not running, or has no admin console.";
+    return PL_FAILURE;
+  }
+
+#if PL_ENABLED(PL_PLATFORM_WINDOWS)
+  static bool s_bWinsock = false;
+  if (!s_bWinsock)
+  {
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+      return PL_FAILURE;
+    s_bWinsock = true;
+  }
+
+  SOCKET hSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (hSocket == INVALID_SOCKET)
+    return PL_FAILURE;
+  PL_SCOPE_EXIT(closesocket(hSocket));
+
+  // the admin console is on this machine: a second is plenty for every step
+  DWORD uiTimeoutMs = 1000;
+  setsockopt(hSocket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&uiTimeoutMs), sizeof(uiTimeoutMs));
+  setsockopt(hSocket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&uiTimeoutMs), sizeof(uiTimeoutMs));
+
+  sockaddr_in address = {};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(instance.m_uiAdminPort);
+  inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  if (connect(hSocket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
+  {
+    out_sReply.SetFormat("The admin console of '{}' does not answer on port {}.", instance.m_Launch.m_sInstanceName, instance.m_uiAdminPort);
+    return PL_FAILURE;
+  }
+
+  plStringBuilder sPending;
+  auto readLine = [&](plStringBuilder& out_sLine) -> bool
+  {
+    while (true)
+    {
+      if (const char* szEnd = sPending.FindSubString("\n"))
+      {
+        out_sLine.SetSubString_FromTo(sPending.GetData(), szEnd);
+        out_sLine.Trim("\r");
+        sPending.Shrink(static_cast<plUInt32>(plStringUtils::GetCharacterCount(sPending.GetData(), szEnd + 1)), 0);
+        return true;
+      }
+
+      char buffer[1024];
+      const int iRead = recv(hSocket, buffer, sizeof(buffer) - 1, 0);
+      if (iRead <= 0)
+        return false;
+      buffer[iRead] = 0;
+      sPending.Append(buffer);
+    }
+  };
+
+  auto sendLine = [&](plStringView sLine) -> bool
+  {
+    plStringBuilder sOut(sLine, "\n");
+    return send(hSocket, sOut.GetData(), static_cast<int>(sOut.GetElementCount()), 0) == static_cast<int>(sOut.GetElementCount());
+  };
+
+  plStringBuilder sLine;
+  if (!readLine(sLine) || !sLine.StartsWith("plasma-admin"))
+  {
+    out_sReply = sLine.IsEmpty() ? plStringView("The admin console did not greet.") : sLine.GetView();
+    return PL_FAILURE;
+  }
+
+  if (!sendLine(plStringBuilder("auth ", m_sAdminToken)) || !readLine(sLine) || !sLine.StartsWith("OK"))
+  {
+    out_sReply = "The admin console refused the session's token.";
+    return PL_FAILURE;
+  }
+
+  if (!sendLine(sCommand))
+    return PL_FAILURE;
+
+  // the reply's lines, then OK or ERR
+  bool bOk = false;
+  while (readLine(sLine))
+  {
+    if (sLine == "OK" || sLine.StartsWith("OK "))
+    {
+      bOk = true;
+      break;
+    }
+    if (sLine.StartsWith("ERR"))
+      break;
+
+    if (!out_sReply.IsEmpty())
+      out_sReply.Append("\n");
+    out_sReply.Append(sLine);
+  }
+
+  sendLine("exit");
+  return bOk ? PL_SUCCESS : PL_FAILURE;
+#else
+  PL_IGNORE_UNUSED(sCommand);
+  out_sReply = "The admin console is only reached from Windows.";
+  return PL_FAILURE;
+#endif
 }
 
 plStringView plPlayScenarioRunner::GetStateName(State state)

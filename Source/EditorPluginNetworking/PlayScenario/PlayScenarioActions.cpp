@@ -1,5 +1,6 @@
 #include <EditorPluginNetworking/EditorPluginNetworkingPCH.h>
 
+#include <EditorPluginNetworking/PlayScenario/NetworkProfilerPanel.h>
 #include <EditorPluginNetworking/PlayScenario/PlayScenarioActions.h>
 #include <EditorPluginNetworking/PlayScenario/PlayScenarioRunner.h>
 #include <GuiFoundation/Action/ActionManager.h>
@@ -18,12 +19,13 @@ namespace
   constexpr const char* s_szIcon = ":/AssetIcons/PlayScenario.svg";
   constexpr const char* s_szStop = "stop";
   constexpr const char* s_szPanel = "panel";
+  constexpr const char* s_szProfiler = "profiler";
 
-  void OpenPanel()
+  void OpenPanel(plStringView sPanelId = plPlayScenarioPanel::PanelId)
   {
     plApplicationPanelsHost* pHost = plApplicationPanelsMenuAction::s_pHost;
-    if (pHost != nullptr && pHost->HasPanel(plPlayScenarioPanel::PanelId) && !pHost->IsPanelOpen(plPlayScenarioPanel::PanelId))
-      pHost->SetPanelOpen(plPlayScenarioPanel::PanelId, true);
+    if (pHost != nullptr && pHost->HasPanel(sPanelId) && !pHost->IsPanelOpen(sPanelId))
+      pHost->SetPanelOpen(sPanelId, true);
   }
 } // namespace
 
@@ -117,6 +119,10 @@ void plPlayScenarioAction::GetEntries(plDynamicArray<plDynamicMenuAction::Item>&
   plDynamicMenuAction::Item& panel = out_entries.ExpandAndGetRef();
   panel.m_sDisplay = "Show Instances";
   panel.m_UserValue = plString(s_szPanel);
+
+  plDynamicMenuAction::Item& profiler = out_entries.ExpandAndGetRef();
+  profiler.m_sDisplay = "Show Network Profiler";
+  profiler.m_UserValue = plString(s_szProfiler);
 }
 
 void plPlayScenarioAction::Execute(const plVariant& value)
@@ -147,6 +153,10 @@ void plPlayScenarioAction::Execute(const plVariant& value)
   else if (sValue == s_szPanel)
   {
     OpenPanel();
+  }
+  else if (sValue == s_szProfiler)
+  {
+    OpenPanel(plNetworkProfilerPanel::PanelId);
   }
   else if (pRunner->Start(sValue, GetContext().m_pDocument).Succeeded())
   {
