@@ -1,6 +1,7 @@
 #include <NetworkPlugin/NetworkPluginPCH.h>
 
 #include <NetworkPlugin/Core/NetworkBandwidth.h>
+#include <NetworkPlugin/Core/NetworkProfiler.h>
 #include <NetworkPlugin/WorldModule/NetworkWorldModule.h>
 #include <NetworkPlugin/Components/NetworkComponent.h>
 
@@ -620,6 +621,30 @@ void plNetworkBandwidthManager::DrawDebugStats(plWorld* pWorld)
   if (!hasFeature)
     sb.Append("None");
   plDebugRenderer::DrawInfoText(pWorld, plDebugTextPlacement::TopLeft, "NetBandwidth", sb, plColor::LightBlue);
+
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+  // what sent the most in the last second, from the profiler
+  if (plNetworkProfiler::IsEnabled() && m_pNetworkModule != nullptr && m_pNetworkModule->GetPeer() != nullptr)
+  {
+    plNetworkProfiler::ReadCapture(m_pNetworkModule->GetPeer(), [&](const plNetworkProfileCapture& capture)
+      {
+        plHybridArray<plNetworkProfileCapture::Total, 5> top;
+        capture.GetTopEntries(1.0, false, 5, top);
+
+        plDebugRenderer::DrawInfoText(pWorld, plDebugTextPlacement::TopLeft, "NetBandwidth", "Top senders (last second):", plColor::Cyan);
+        for (const plNetworkProfileCapture::Total& total : top)
+        {
+          const plNetworkProfileEntry& entry = capture.m_Entries[total.m_uiEntry];
+          sb.SetFormat("  {} B/s  {} {}{}{}", total.m_uiBytes, plNetworkTrafficCategory::GetName(entry.m_Category), entry.m_sName, entry.m_sObject.IsEmpty() ? "" : " on ", entry.m_sObject);
+          plDebugRenderer::DrawInfoText(pWorld, plDebugTextPlacement::TopLeft, "NetBandwidth", sb, plColor::White);
+        }
+      });
+  }
+  else
+  {
+    plDebugRenderer::DrawInfoText(pWorld, plDebugTextPlacement::TopLeft, "NetBandwidth", "Top senders: set Networking.Profiler.Enabled", plColor::Gray);
+  }
+#endif
 
   // Draw bandwidth graph if enabled
   if (cvar_DrawBandwidthGraph.GetValue())

@@ -13,6 +13,9 @@
 #include <GameEngine/GameState/GameState.h>
 #include <NetworkPlugin/Core/Driver/DriverInterface.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
+#include <NetworkPlugin/Core/NetworkPeer.h>
+#include <NetworkPlugin/Core/NetworkProfiler.h>
+#include <NetworkPlugin/Core/NetworkSimulation.h>
 #include <NetworkPlugin/WorldModule/NetworkWorldModule.h>
 
 namespace
@@ -201,6 +204,199 @@ namespace
     out_reply.AddLine(sLine);
   }
 
+  // a lag spike started with net.spike: the conditions it replaced come back at s_SpikeEnd
+  const plNetworkPeer* s_pSpikePeer = nullptr;
+  plNetworkSimulationSettings s_SpikeSaved;
+  bool s_bSpikeSavedFollow = true;
+  plTime s_SpikeEnd;
+
+  void EndSpike(plNetworkWorldModule* pModule)
+  {
+    if (s_pSpikePeer == nullptr)
+      return;
+
+    if (pModule != nullptr && pModule->GetPeer() == s_pSpikePeer && pModule->GetPeer()->GetSimulator() != nullptr)
+    {
+      plNetworkSimulator* pSimulator = pModule->GetPeer()->GetSimulator();
+      pSimulator->SetSettings(s_SpikeSaved);
+      pSimulator->SetFollowCVars(s_bSpikeSavedFollow);
+      plLog::Info("Networking: the lag spike is over.");
+    }
+
+    s_pSpikePeer = nullptr;
+  }
+
+  void AdminNetSpike(plStringView sArgs, plServerAdminReply& out_reply)
+  {
+    plHybridArray<plStringView, 2> args;
+    sArgs.Split(false, args, " ", "\t");
+
+    plUInt32 uiMs = 0;
+    double fSeconds = 2.0;
+    if (args.IsEmpty() || plConversionUtils::StringToUInt(args[0], uiMs).Failed() || uiMs == 0 || uiMs > 10000 ||
+        (args.GetCount() > 1 && (plConversionUtils::StringToFloat(args[1], fSeconds).Failed() || fSeconds <= 0.0 || fSeconds > 60.0)))
+    {
+      out_reply.Fail("net.spike <ms> [seconds]: adds up to 10000 ms of one-way delay for up to 60 s (2 s by default).");
+      return;
+    }
+
+    plWorld* pWorld = GetMainWorld();
+    if (pWorld == nullptr)
+    {
+      out_reply.Fail("This process has no session.");
+      return;
+    }
+
+    PL_LOCK(pWorld->GetWriteMarker());
+    plNetworkWorldModule* pModule = pWorld->GetModule<plNetworkWorldModule>();
+    plNetworkSimulator* pSimulator = pModule != nullptr && pModule->GetPeer() != nullptr ? pModule->GetPeer()->GetSimulator() : nullptr;
+    if (pSimulator == nullptr)
+    {
+      out_reply.Fail("This process has no session.");
+      return;
+    }
+
+    // a spike on a spike extends it from the conditions before the first one
+    if (s_pSpikePeer != pModule->GetPeer())
+    {
+      s_SpikeSaved = pSimulator->GetSettings();
+      s_bSpikeSavedFollow = pSimulator->IsFollowingCVars();
+      s_pSpikePeer = pModule->GetPeer();
+    }
+
+    plNetworkSimulationSettings spike = s_SpikeSaved;
+    spike.m_bEnabled = true;
+    spike.m_fLatencyMs += static_cast<float>(uiMs);
+    pSimulator->SetSettings(spike);
+    s_SpikeEnd = plTime::Now() + plTime::MakeFromSeconds(fSeconds);
+
+    plStringBuilder sLine;
+    sLine.SetFormat("lag spike: +{} ms for {} s", uiMs, plArgF(fSeconds, 1));
+    out_reply.AddLine(sLine);
+    plLog::Info("Networking: {}.", sLine);
+  }
+
+  void AdminNetDisconnect(plStringView sArgs, plServerAdminReply& out_reply)
+  {
+    PL_IGNORE_UNUSED(sArgs);
+
+    plWorld* pWorld = GetMainWorld();
+    if (pWorld == nullptr)
+    {
+      out_reply.Fail("This process has no session.");
+      return;
+    }
+
+    PL_LOCK(pWorld->GetWriteMarker());
+    plNetworkWorldModule* pModule = pWorld->GetModule<plNetworkWorldModule>();
+    if (pModule == nullptr || !pModule->IsClient() || pModule->GetPeer() == nullptr)
+    {
+      out_reply.Fail("Only a connected client can disconnect; the server uses net.kick.");
+      return;
+    }
+
+    pModule->Stop(plNetworkDisconnectReason::ClientQuit);
+    out_reply.AddLine("disconnected from the server");
+    plLog::Info("Networking: disconnected from the server by the admin console.");
+  }
+
+  void AdminNetProfile(plStringView sArgs, plServerAdminReply& out_reply)
+  {
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+    plStringView sCommand = sArgs;
+    plStringView sRest;
+    if (const char* szSpace = sArgs.FindSubString(" "))
+    {
+      sCommand = plStringView(sArgs.GetStartPointer(), szSpace);
+      sRest = plStringView(szSpace + 1, sArgs.GetEndPointer());
+      sRest.Trim(" \t");
+    }
+
+    if (sCommand == "on" || sCommand == "off")
+    {
+      plNetworkProfiler::SetEnabled(sCommand == "on");
+      out_reply.AddLine(sCommand == "on" ? "network profiler on" : "network profiler off (the capture so far is kept)");
+      return;
+    }
+
+    const plWorld* pWorld = GetMainWorld();
+    if (pWorld == nullptr)
+    {
+      out_reply.Fail("This process has no session.");
+      return;
+    }
+
+    PL_LOCK(pWorld->GetReadMarker());
+    const plNetworkWorldModule* pModule = GetModuleForReading(pWorld);
+    const plNetworkPeer* pPeer = pModule != nullptr ? pModule->GetPeer() : nullptr;
+    if (pPeer == nullptr)
+    {
+      out_reply.Fail("This process has no session.");
+      return;
+    }
+
+    if (sCommand == "save")
+    {
+      if (sRest.IsEmpty())
+      {
+        out_reply.Fail("net.profile save <file.plNetCapture>");
+        return;
+      }
+
+      if (plNetworkProfiler::SaveCapture(pPeer, sRest).Failed())
+      {
+        out_reply.Fail("Nothing was recorded yet, or the file cannot be written.");
+        return;
+      }
+
+      out_reply.AddLine("saved the capture and its summary");
+      return;
+    }
+
+    if (sCommand == "reset")
+    {
+      plNetworkProfiler::Reset(pPeer);
+      out_reply.AddLine("capture cleared");
+      return;
+    }
+
+    if (!sCommand.IsEmpty())
+    {
+      out_reply.Fail("net.profile [on|off|save <file>|reset]");
+      return;
+    }
+
+    if (!plNetworkProfiler::IsEnabled())
+    {
+      out_reply.AddLine("network profiler off: net.profile on starts it");
+      return;
+    }
+
+    plNetworkProfiler::ReadCapture(pPeer, [&](const plNetworkProfileCapture& capture)
+      {
+        const plNetworkProfileCapture::Totals totals = capture.GetTotals();
+        plStringBuilder sLine;
+        sLine.SetFormat("{} s recorded: sent {}, received {}, {} budget skips, round trip {} ms (max {})", plArgF(capture.GetDuration(), 1),
+          plArgFileSize(totals.m_uiBytesSent), plArgFileSize(totals.m_uiBytesReceived), totals.m_uiBudgetSkips, plArgF(totals.m_fAverageRttMs, 1),
+          plArgF(totals.m_fMaxRttMs, 1));
+        out_reply.AddLine(sLine);
+
+        plHybridArray<plNetworkProfileCapture::Total, 5> top;
+        capture.GetTopEntries(5.0, false, 5, top);
+        for (const plNetworkProfileCapture::Total& total : top)
+        {
+          const plNetworkProfileEntry& entry = capture.m_Entries[total.m_uiEntry];
+          sLine.SetFormat("  {} B/s  {} {}{}{}", static_cast<plUInt64>(total.m_uiBytes / 5), plNetworkTrafficCategory::GetName(entry.m_Category), entry.m_sName,
+            entry.m_sObject.IsEmpty() ? "" : " on ", entry.m_sObject);
+          out_reply.AddLine(sLine);
+        }
+      });
+#else
+    PL_IGNORE_UNUSED(sArgs);
+    out_reply.Fail("This build has no network profiler.");
+#endif
+  }
+
   void ProvideStatus(plServerStatus& inout_status)
   {
     const plWorld* pWorld = GetMainWorld();
@@ -228,6 +424,16 @@ namespace
       pModule->IsConnected() ? "true" : "false", (pModule->IsServer() || pModule->IsHost()) && pModule->GetPeer() != nullptr ? "true" : "false",
       config.m_uiServerPort, config.GetDriverName(), plArgF(pModule->IsClient() ? pModule->GetRTT().GetMilliseconds() : 0.0, 1));
     inout_status.AddField("net", sNet);
+
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+    if (plNetworkProfiler::IsEnabled() && pModule->GetPeer() != nullptr)
+    {
+      plStringBuilder sProfile;
+      plNetworkProfiler::GetLiveSummaryJson(pModule->GetPeer(), sProfile);
+      if (!sProfile.IsEmpty())
+        inout_status.AddField("netProfile", sProfile);
+    }
+#endif
   }
 
   void RegisterAdmin()
@@ -236,6 +442,9 @@ namespace
     plServerAdmin::RegisterCommand("net.players", "connected clients with round trip and loss", plServerAdmin::CommandHandler(&AdminNetPlayers));
     plServerAdmin::RegisterCommand("net.kick", "<id>: disconnects a client", plServerAdmin::CommandHandler(&AdminNetKick));
     plServerAdmin::RegisterCommand("net.sim", "[preset|off]: shows or sets the simulated network conditions", plServerAdmin::CommandHandler(&AdminNetSim));
+    plServerAdmin::RegisterCommand("net.spike", "<ms> [seconds]: adds delay for a moment, then restores the conditions", plServerAdmin::CommandHandler(&AdminNetSpike));
+    plServerAdmin::RegisterCommand("net.disconnect", "a client leaves the session", plServerAdmin::CommandHandler(&AdminNetDisconnect));
+    plServerAdmin::RegisterCommand("net.profile", "[on|off|save <file>|reset]: the network profiler's summary or control", plServerAdmin::CommandHandler(&AdminNetProfile));
     s_uiStatusProvider = plServerAdmin::AddStatusProvider(plServerAdmin::StatusProvider(&ProvideStatus));
   }
 
@@ -245,6 +454,10 @@ namespace
     plServerAdmin::UnregisterCommand("net.players");
     plServerAdmin::UnregisterCommand("net.kick");
     plServerAdmin::UnregisterCommand("net.sim");
+    plServerAdmin::UnregisterCommand("net.spike");
+    plServerAdmin::UnregisterCommand("net.disconnect");
+    plServerAdmin::UnregisterCommand("net.profile");
+    s_pSpikePeer = nullptr;
     plServerAdmin::RemoveStatusProvider(s_uiStatusProvider);
     s_uiStatusProvider = 0;
   }
@@ -423,6 +636,17 @@ PL_ON_GLOBAL_EVENT(GameApp_BeginAppTick)
   PL_IGNORE_UNUSED(param1);
   PL_IGNORE_UNUSED(param2);
   PL_IGNORE_UNUSED(param3);
+
+  if (s_pSpikePeer != nullptr && plTime::Now() >= s_SpikeEnd)
+  {
+    plWorld* pWorld = GetMainWorld();
+    if (pWorld != nullptr)
+    {
+      PL_LOCK(pWorld->GetWriteMarker());
+      EndSpike(pWorld->GetModule<plNetworkWorldModule>());
+    }
+    s_pSpikePeer = nullptr;
+  }
 
   if (!s_bAutoStart || plNetworkCommandLine::GetMode() == plNetworkCommandLine::Mode::None)
     return;
