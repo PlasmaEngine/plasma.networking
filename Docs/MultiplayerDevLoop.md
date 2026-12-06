@@ -45,8 +45,8 @@ scene toolbar's **Play Scenario** button (Ctrl+Shift+F5) starts the current scen
 again. Its menu chooses what the button starts next, without starting it, and opens the **Play Scenario** and
 **Network Profiler** panels; neither panel opens on its own.
 
-Three modes are built in, and the number of windowed clients is typed in apart from the mode, under **Clients** in
-the same menu:
+Three modes are built in. **Number of Clients** in the same menu sets, apart from the mode, how many players join:
+each client is its own game window that connects to the server. The prompt explains this for the mode chosen.
 
 | Mode | Processes |
 | --- | --- |

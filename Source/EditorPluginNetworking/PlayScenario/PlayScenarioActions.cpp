@@ -116,7 +116,7 @@ void plPlayScenarioAction::GetEntries(plDynamicArray<plDynamicMenuAction::Item>&
   {
     plDynamicMenuAction::Item& item = out_entries.ExpandAndGetRef();
     plStringBuilder sDisplay;
-    sDisplay.SetFormat("Clients: {}...", pRunner->GetClientCount(pRunner->GetCurrentScenario()));
+    sDisplay.SetFormat("Number of Clients: {}...", pRunner->GetClientCount(pRunner->GetCurrentScenario()));
     item.m_sDisplay = sDisplay;
     item.m_UserValue = plString(s_szClients);
 
@@ -173,8 +173,20 @@ void plPlayScenarioAction::Execute(const plVariant& value)
   {
     const plString sKey = pRunner->GetCurrentScenario();
     bool bOk = false;
-    const int iClients = plEnginePrompt::GetInt("Play Scenario Clients", "Windowed clients:", static_cast<int>(pRunner->GetClientCount(sKey)), 1,
-      static_cast<int>(plPlayScenarioRunner::GetMaxClients(sKey)), &bOk);
+    const plUInt32 uiMax = plPlayScenarioRunner::GetMaxClients(sKey);
+
+    // says what a client is in this mode: the count alone does not
+    plStringBuilder sLabel;
+    if (sKey == "builtin:listen")
+      sLabel.SetFormat("How many players join your listen server. Each client is its own game window that connects to the server's "
+                       "window, so you can play every side at once. The server's window is not counted. From 1 to {}.",
+        uiMax);
+    else
+      sLabel.SetFormat("How many players join the dedicated server. Each client is its own game window that connects to the "
+                       "server, which runs without a window. From 1 to {}.",
+        uiMax);
+
+    const int iClients = plEnginePrompt::GetInt("Number of Clients", sLabel, static_cast<int>(pRunner->GetClientCount(sKey)), 1, static_cast<int>(uiMax), &bOk);
     if (bOk)
       pRunner->SetClientCount(static_cast<plUInt32>(iClients));
   }
