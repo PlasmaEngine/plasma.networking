@@ -150,7 +150,8 @@ Below the toolbar:
 - **The summary** gives the range's rates (sent, received, messages per second), the average message size, the round
   trip (average and worst), the worst connection's packet loss, the transport's overhead and the updates the bandwidth
   budget held back. A figure past its threshold is tinted.
-- **The timeline** covers the whole capture, one bar per second:
+- **The timeline** shows one bar per second over the last 60 seconds, the newest at the right; a capture that is
+  shorter fills it from the right, and a longer one (a saved capture) fits into it whole:
   - Sent traffic is above the axis and received traffic below it, each stacked by category.
   - The line is the worst round trip of each second, on its own scale at the right.
   - Amber ticks along the top mark the seconds in which the budget held updates back.

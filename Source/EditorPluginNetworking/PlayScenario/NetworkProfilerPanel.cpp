@@ -33,6 +33,7 @@ namespace
   constexpr float s_fRttAxisWidth = 46.0f;
   constexpr float s_fOpenAreaHeight = 62.0f;
   constexpr float s_fSearchWidth = 320.0f;
+  constexpr double s_fTimelineSeconds = 60.0; ///< what the profiler keeps
   const plTime s_PullInterval = plTime::MakeFromSeconds(1.0);
   const plTime s_ProfilerTick = plTime::MakeFromMilliseconds(250);
 
@@ -820,7 +821,7 @@ void plNetworkProfilerPanel::BuildDocument()
       x += 13.0f;
     };
 
-    addButton(m_bLive ? "\xE2\x97\x8F Live" : "\xE2\x9D\x9A\xE2\x9D\x9A Paused", "Profiler.live", m_bLive, "Profiler.NoLive",
+    addButton(m_bLive ? "Live" : "Paused", "Profiler.live", m_bLive, "Profiler.NoLive",
       "Live: the instance's capture is fetched once a second. Paused: the view keeps what it shows.");
 
     for (plUInt32 uiSeconds : s_WindowChoices)
@@ -1551,9 +1552,9 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     return;
   }
 
-  const double fStart = seconds[0].m_fStart;
-  const double fEnd = seconds.PeekBack().m_fStart + 1.0;
-  const double fSpan = plMath::Max(fEnd - fStart, 1.0);
+  double fStart, fEnd;
+  GetTimelineSpan(fStart, fEnd);
+  const double fSpan = fEnd - fStart;
   auto toX = [&](double t)
   { return plot.x + static_cast<float>((t - fStart) / fSpan) * plot.width; };
 
@@ -1587,8 +1588,8 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
   m_Writer.Text(plRectFloat(area.x, plot.y + plot.height - 10.0f, s_fAxisWidth - 6.0f, 12.0f), sScale, Dim(), MinFontSize, plUiTextHAlign::Right);
 
   // the bars, stacked by category
-  const float fColumn = plot.width / static_cast<float>(seconds.GetCount());
-  const float fBar = plMath::Max(1.0f, fColumn - (fColumn > 4.0f ? 1.5f : 0.0f));
+  const float fColumn = plot.width / static_cast<float>(fSpan);
+  const float fBar = fColumn > 6.0f ? fColumn * 0.75f : plMath::Max(1.0f, fColumn - 1.0f);
   for (plUInt32 i = 0; i < seconds.GetCount(); ++i)
   {
     const Analysis::Second& second = seconds[i];
@@ -1659,10 +1660,33 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     }
   }
 
-  // the time
-  m_Writer.Text(plRectFloat(plot.x, plot.y + plot.height + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(fStart), Dim(), MinFontSize);
-  m_Writer.Text(plRectFloat(plot.x + plot.width * 0.5f - 30.0f, plot.y + plot.height + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(fStart + fSpan * 0.5), Dim(), MinFontSize, plUiTextHAlign::Center);
-  m_Writer.Text(plRectFloat(plot.x + plot.width - 60.0f, plot.y + plot.height + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(fEnd), Dim(), MinFontSize, plUiTextHAlign::Right);
+  // the time: a tick at every round step the capture covers, at most about eight of them
+  {
+    const double steps[] = {1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0};
+    double fStep = steps[PL_ARRAY_SIZE(steps) - 1];
+    for (double f : steps)
+    {
+      if (fSpan / f <= 8.0 && plot.width / static_cast<float>(fSpan / f) >= 50.0f)
+      {
+        fStep = f;
+        break;
+      }
+    }
+
+    for (double t = plMath::Ceil(seconds[0].m_fStart / fStep) * fStep; t <= fEnd + 0.001; t += fStep)
+    {
+      const float x = toX(t);
+      m_Writer.Line(plVec2(x, plot.y + plot.height), plVec2(x, plot.y + plot.height + 4.0f), Border());
+
+      plUiTextHAlign::Enum align = plUiTextHAlign::Center;
+      if (x - 30.0f < plot.x)
+        align = plUiTextHAlign::Left;
+      else if (x + 30.0f > plot.x + plot.width)
+        align = plUiTextHAlign::Right;
+      const float fLabelX = plMath::Clamp(x - 30.0f, plot.x, plot.x + plot.width - 60.0f);
+      m_Writer.Text(plRectFloat(fLabelX, plot.y + plot.height + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(t), Dim(), MinFontSize, align);
+    }
+  }
 
   // the second under the pointer
   if (m_iHoverSecond >= 0 && m_iHoverSecond < static_cast<plInt32>(seconds.GetCount()) && m_fDragStart < 0.0)
@@ -1804,25 +1828,46 @@ void plNetworkProfilerPanel::DrawLegend(const plRectFloat& area)
     addItem("packets lost", Danger(), false);
 }
 
+void plNetworkProfilerPanel::GetTimelineSpan(double& out_fStart, double& out_fEnd) const
+{
+  const auto& seconds = m_Analysis.m_Seconds;
+  if (seconds.IsEmpty())
+  {
+    out_fStart = 0.0;
+    out_fEnd = s_fTimelineSeconds;
+    return;
+  }
+
+  out_fEnd = seconds.PeekBack().m_fStart + 1.0;
+  out_fStart = plMath::Min(seconds[0].m_fStart, out_fEnd - s_fTimelineSeconds);
+}
+
 double plNetworkProfilerPanel::TimeAt(float x) const
 {
   const auto& seconds = m_Analysis.m_Seconds;
   if (seconds.IsEmpty() || m_PlotRect.width <= 0.0f)
     return 0.0;
 
-  const double fStart = seconds[0].m_fStart;
-  const double fEnd = seconds.PeekBack().m_fStart + 1.0;
+  double fStart, fEnd;
+  GetTimelineSpan(fStart, fEnd);
   const double f = plMath::Clamp(static_cast<double>((x - m_PlotRect.x) / m_PlotRect.width), 0.0, 1.0);
-  return fStart + f * (fEnd - fStart);
+  return plMath::Clamp(fStart + f * (fEnd - fStart), seconds[0].m_fStart, fEnd);
 }
 
 plInt32 plNetworkProfilerPanel::SecondAt(float x) const
 {
   const auto& seconds = m_Analysis.m_Seconds;
-  if (seconds.IsEmpty() || x < m_PlotRect.x || x >= m_PlotRect.x + m_PlotRect.width)
+  if (seconds.IsEmpty() || m_PlotRect.width <= 0.0f || x < m_PlotRect.x || x >= m_PlotRect.x + m_PlotRect.width)
     return -1;
 
-  const plInt32 iSecond = static_cast<plInt32>((x - m_PlotRect.x) / m_PlotRect.width * seconds.GetCount());
+  // the empty part of the timeline before the capture began has no second
+  double fStart, fEnd;
+  GetTimelineSpan(fStart, fEnd);
+  const double t = fStart + static_cast<double>((x - m_PlotRect.x) / m_PlotRect.width) * (fEnd - fStart);
+  if (t < seconds[0].m_fStart)
+    return -1;
+
+  const plInt32 iSecond = static_cast<plInt32>(plMath::Floor(t - seconds[0].m_fStart));
   return plMath::Clamp<plInt32>(iSecond, 0, static_cast<plInt32>(seconds.GetCount()) - 1);
 }
 

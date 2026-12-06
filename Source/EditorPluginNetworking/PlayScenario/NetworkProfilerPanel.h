@@ -99,7 +99,11 @@ private:
   /// The analysed range: the selection, or the window's last seconds of the capture; both 0 for all of it.
   void GetRange(double& out_fFrom, double& out_fTo) const;
 
-  /// The capture time under a horizontal position in the drawing, clamped to the timeline.
+  /// The time the timeline spans: at least the profiler's 60 seconds, ending with the capture's last second, so a short
+  /// capture fills it from the right instead of stretching over it.
+  void GetTimelineSpan(double& out_fStart, double& out_fEnd) const;
+
+  /// The capture time under a horizontal position in the drawing, clamped to the capture's seconds.
   double TimeAt(float x) const;
 
   /// The timeline's second under a horizontal position in the drawing, or -1.
