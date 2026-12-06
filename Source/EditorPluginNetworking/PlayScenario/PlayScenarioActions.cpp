@@ -116,7 +116,8 @@ void plPlayScenarioAction::GetEntries(plDynamicArray<plDynamicMenuAction::Item>&
   {
     plDynamicMenuAction::Item& item = out_entries.ExpandAndGetRef();
     plStringBuilder sDisplay;
-    sDisplay.SetFormat("Number of Clients: {}...", pRunner->GetClientCount(pRunner->GetCurrentScenario()));
+    // the count goes where a shortcut would: menu labels are made readable, which drops everything before a colon
+    sDisplay.SetFormat("Number of Clients\t{}", pRunner->GetClientCount(pRunner->GetCurrentScenario()));
     item.m_sDisplay = sDisplay;
     item.m_UserValue = plString(s_szClients);
 
