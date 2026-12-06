@@ -130,15 +130,15 @@ It is on when a process is started with `-net.profile`, when `Networking.Profile
 ### The Network Profiler panel
 
 The panel lists the scenario's instances on the left. For the one you select it shows that instance's whole capture.
-While the instance runs, the capture is refreshed once a second: the panel asks the instance to save it over the admin
-console. Once the instance has ended, the panel shows the final capture the instance wrote. **Open capture…** under the
+While the instance runs, the capture is refreshed four times a second: the panel asks the instance to save it over
+the admin console. Once the instance has ended, the panel shows the final capture the instance wrote. **Open capture…** under the
 list shows any saved `.plNetCapture`.
 
 The toolbar:
 
 | Control | What it does |
 |---|---|
-| **Live** / **Paused** | Live fetches the capture every second; Paused keeps what the panel shows, so you can study it. |
+| **Live** / **Paused** | Live fetches the capture four times a second; Paused keeps what the panel shows, so you can study it. |
 | **10 s**, **30 s**, **60 s** | Shows the capture's last seconds. A range you drag in the timeline replaces this. |
 | **Ideal**, **LAN**, **Broadband**, **Mobile 4G**, **Bad** | Sets the instance's network conditions while it runs. |
 | **Lag spike** | Adds 500 ms of delay to everything the instance sends and receives, for two seconds. |
@@ -150,15 +150,16 @@ Below the toolbar:
 - **The summary** gives the range's rates (sent, received, messages per second), the average message size, the round
   trip (average and worst), the worst connection's packet loss, the transport's overhead and the updates the bandwidth
   budget held back. A figure past its threshold is tinted.
-- **The timeline** shows one bar per second over the last 60 seconds, the newest at the right; a capture that is
-  shorter fills it from the right, and a longer one (a saved capture) fits into it whole:
-  - Sent traffic is above the axis and received traffic below it, each stacked by category.
-  - The line is the worst round trip of each second, on its own scale at the right.
-  - Amber ticks along the top mark the seconds in which the budget held updates back.
-  - Red ticks along the bottom mark the seconds in which packets were lost.
+- **The timeline** shows the last 60 seconds in quarter-second steps, the newest at the right (a saved capture that is
+  longer fits into it whole), in two lanes:
+  - **Bandwidth** shows what the instance sends or receives, picked with the **Sent** and **Received** buttons in its
+    title row, stacked by category. The white line is the total. Every point is the rate over the second up to it.
+    Amber marks along the bottom show where the bandwidth budget held updates back.
+  - **Round trip** shows the worst connection's round trip, with red marks where packets were lost.
 
-  Hover over a second to see its numbers. Drag across the timeline to select a range: the summary, the findings and the
-  tables then cover only that range. Double-click clears the selection. Seconds outside the range are dimmed.
+  The title rows name the values at the newest point, or at the point under the pointer, and hovering shows that
+  point's numbers. Drag across the timeline to select a range: the summary, the findings and the tables then cover only
+  that range. Double-click clears the selection. Time outside the range is dimmed.
 - **The tabs** below the timeline:
   - **Findings** lists what stands out in the range, with problems first. **Show** opens the table and row a finding
     is about, and selects its time range when it has one.

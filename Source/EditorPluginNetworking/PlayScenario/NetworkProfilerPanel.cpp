@@ -30,12 +30,28 @@ namespace
   constexpr float s_fSummaryHeight = 44.0f;
   constexpr float s_fLegendHeight = 22.0f;
   constexpr float s_fAxisWidth = 58.0f;
-  constexpr float s_fRttAxisWidth = 46.0f;
   constexpr float s_fOpenAreaHeight = 62.0f;
   constexpr float s_fSearchWidth = 320.0f;
   constexpr double s_fTimelineSeconds = 60.0; ///< what the profiler keeps
-  const plTime s_PullInterval = plTime::MakeFromSeconds(1.0);
-  const plTime s_ProfilerTick = plTime::MakeFromMilliseconds(250);
+  constexpr double s_fBinSeconds = 0.25;       ///< the timeline's step
+  constexpr plUInt32 s_uiRateBins = 4;         ///< the bins a rate is averaged over: one second
+  constexpr float s_fSentTabWidth = 52.0f;
+  constexpr float s_fReceivedTabWidth = 76.0f;
+  constexpr float s_fGraphTabsWidth = s_fSentTabWidth + 2.0f + s_fReceivedTabWidth;
+
+  /// The smallest 1, 2 or 5 times a power of ten that is at least fValue.
+  double NiceCeil(double fValue)
+  {
+    const double fPower = plMath::Pow(10.0, plMath::Floor(plMath::Log10(fValue)));
+    for (double f : {1.0, 2.0, 5.0, 10.0})
+    {
+      if (f * fPower >= fValue)
+        return f * fPower;
+    }
+    return 10.0 * fPower;
+  }
+  const plTime s_PullInterval = plTime::MakeFromMilliseconds(250);
+  const plTime s_ProfilerTick = plTime::MakeFromMilliseconds(50);
 
   const plHashedString s_sDrawingEntry = plMakeHashedString("Profiler.Drawing");
 
@@ -604,7 +620,9 @@ plNetworkProfilerPanel::~plNetworkProfilerPanel()
 {
   m_Timers.StopAll();
 
-  // a pull still running finishes on its own: the job is shared with its task
+  // a pull still running is waited for, so that its task does not outlive the task system at shutdown
+  if (m_PullTask.IsValid())
+    plTaskSystem::WaitForGroup(m_PullTask);
   m_pPull.Clear();
 
   if (IsReady())
@@ -861,7 +879,7 @@ void plNetworkProfilerPanel::BuildDocument()
 
   // the drawing: summary, timeline, legend
   const float fCanvasTop = s_fProfilerToolbarHeight + 1.0f;
-  const float fTimelineHeight = plMath::Clamp((vSize.y - fCanvasTop) * 0.35f, 90.0f, 180.0f);
+  const float fTimelineHeight = plMath::Clamp((vSize.y - fCanvasTop) * 0.45f, 170.0f, 300.0f);
   const float fCanvasHeight = s_fSummaryHeight + fTimelineHeight + s_fLegendHeight;
   {
     m_CanvasRect = plRectFloat(x0, fCanvasTop, fWidth, fCanvasHeight);
@@ -871,6 +889,17 @@ void plNetworkProfilerPanel::BuildDocument()
     drawingArea->m_Color = plColorGammaUB(0, 0, 0, 0);
     plUiDrawList* drawing = DrawList(drawingArea, "Profiler.Canvas", s_sDrawingEntry.GetView());
     Fill(drawing);
+
+    // which direction the bandwidth graph shows, in its title row (see DrawTimeline)
+    const float fTabsX = x0 + s_fAxisWidth + 6.0f;
+    const float fTabsY = fCanvasTop + s_fSummaryHeight + 9.0f;
+    plUiButton* sentTab = TextButton(root, "Sent", "Profiler.graph.sent");
+    Place(sentTab, fTabsX, fTabsY, s_fSentTabWidth, 18.0f);
+    plUiButton* receivedTab = TextButton(root, "Received", "Profiler.graph.received");
+    Place(receivedTab, fTabsX + s_fSentTabWidth + 2.0f, fTabsY, s_fReceivedTabWidth, 18.0f);
+    (m_bShowReceived ? receivedTab : sentTab)->m_Color = Selection();
+    SetToolTip(board, "Profiler.graph.sent", "The bytes this instance sends, by category");
+    SetToolTip(board, "Profiler.graph.received", "The bytes this instance receives, by category");
   }
 
   // the tabs and what they show
@@ -1130,8 +1159,9 @@ void plNetworkProfilerPanel::Analyze()
   GetRange(fFrom, fTo);
   m_Analysis.Analyze(m_Capture, fFrom, fTo);
 
-  if (m_iHoverSecond >= static_cast<plInt32>(m_Analysis.m_Seconds.GetCount()))
-    m_iHoverSecond = -1;
+  BuildBins();
+  if (m_iHoverBin >= static_cast<plInt32>(m_Bins.GetCount()))
+    m_iHoverBin = -1;
 
   if (m_pTable != nullptr)
   {
@@ -1191,7 +1221,7 @@ void plNetworkProfilerPanel::SelectInstance(plUInt32 uiInstance)
   m_sFile.Clear();
   m_Capture.Clear();
   m_bHasSelection = false;
-  m_iHoverSecond = -1;
+  m_iHoverBin = -1;
   m_sPullError.Clear();
   m_sLastReply.Clear();
   m_LastPull = plTime::MakeZero();
@@ -1293,7 +1323,7 @@ void plNetworkProfilerPanel::StartPull()
       job.m_bDone.Set(true);
     });
 
-  plTaskSystem::StartSingleTask(pTask, plTaskPriority::LongRunning);
+  m_PullTask = plTaskSystem::StartSingleTask(pTask, plTaskPriority::LongRunning);
 }
 
 void plNetworkProfilerPanel::FinishPull()
@@ -1337,7 +1367,7 @@ void plNetworkProfilerPanel::LoadFile(plStringView sFile)
   m_sFile = sFile;
   m_Capture = std::move(capture);
   m_bHasSelection = false;
-  m_iHoverSecond = -1;
+  m_iHoverBin = -1;
   m_sPullError.Clear();
   Analyze();
 }
@@ -1525,19 +1555,77 @@ void plNetworkProfilerPanel::DrawSummary(const plRectFloat& area)
   }
 }
 
+void plNetworkProfilerPanel::BuildBins()
+{
+  m_Bins.Clear();
+  m_fBinsStart = 0.0;
+
+  const auto& samples = m_Capture.m_Samples;
+  if (samples.IsEmpty())
+    return;
+
+  // the bin still running at the end is left out unless it is the only one
+  const plInt64 iFirst = static_cast<plInt64>(plMath::Floor(samples.PeekFront().m_fTime / s_fBinSeconds));
+  plInt64 iEnd = static_cast<plInt64>(plMath::Floor(samples.PeekBack().m_fTime / s_fBinSeconds));
+  if (iEnd <= iFirst)
+    iEnd = iFirst + 1;
+
+  m_fBinsStart = static_cast<double>(iFirst) * s_fBinSeconds;
+  m_Bins.SetCount(static_cast<plUInt32>(iEnd - iFirst));
+
+  for (const plNetworkProfileSample& sample : samples)
+  {
+    const plInt64 iBin = static_cast<plInt64>(plMath::Floor(sample.m_fTime / s_fBinSeconds));
+    if (iBin < iFirst || iBin >= iEnd)
+      continue;
+
+    ChartBin& bin = m_Bins[static_cast<plUInt32>(iBin - iFirst)];
+    bin.m_uiSkips += sample.m_uiBudgetSkips;
+
+    for (const plNetworkProfileEntrySample& entrySample : sample.m_Entries)
+    {
+      const plNetworkTrafficCategory::Enum category = m_Capture.m_Entries[entrySample.m_uiEntry].m_Category;
+      (entrySample.m_bReceived ? bin.m_Received : bin.m_Sent)[category] += entrySample.m_uiBytes;
+    }
+
+    for (const plNetworkProfileConnectionSample& connection : sample.m_Connections)
+    {
+      bin.m_uiSent += connection.m_uiBytesSent;
+      bin.m_uiReceived += connection.m_uiBytesReceived;
+      bin.m_uiMessages += connection.m_uiMessagesSent + connection.m_uiMessagesReceived;
+      bin.m_uiLost += connection.m_uiPacketsLost;
+      bin.m_fMaxRttMs = plMath::Max(bin.m_fMaxRttMs, connection.m_fRttMs);
+    }
+  }
+}
+
+void plNetworkProfilerPanel::GetRates(plUInt32 uiBin, double& out_fSent, double& out_fReceived) const
+{
+  const plUInt32 uiFirst = uiBin + 1 >= s_uiRateBins ? uiBin + 1 - s_uiRateBins : 0;
+
+  plUInt64 uiSent = 0, uiReceived = 0;
+  for (plUInt32 i = uiFirst; i <= uiBin; ++i)
+  {
+    uiSent += m_Bins[i].m_uiSent;
+    uiReceived += m_Bins[i].m_uiReceived;
+  }
+
+  const double fSeconds = static_cast<double>(uiBin - uiFirst + 1) * s_fBinSeconds;
+  out_fSent = static_cast<double>(uiSent) / fSeconds;
+  out_fReceived = static_cast<double>(uiReceived) / fSeconds;
+}
+
 void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
 {
   using namespace plEditorUi;
 
-  const auto& seconds = m_Analysis.m_Seconds;
-
-  const plRectFloat plot(area.x + s_fAxisWidth, area.y + 10.0f, plMath::Max(40.0f, area.width - s_fAxisWidth - s_fRttAxisWidth), plMath::Max(30.0f, area.height - 30.0f));
+  const plRectFloat plot(area.x + s_fAxisWidth, area.y + 8.0f, plMath::Max(40.0f, area.width - s_fAxisWidth - 14.0f), plMath::Max(80.0f, area.height - 8.0f - 24.0f));
   m_PlotRect = plot;
 
-  m_Writer.Rect(plRectFloat(plot.x - 2.0f, plot.y - 2.0f, plot.width + 4.0f, plot.height + 4.0f), Field(), 3.0f);
-
-  if (seconds.IsEmpty())
+  if (m_Bins.IsEmpty())
   {
+    m_Writer.Rect(plRectFloat(plot.x - 2.0f, plot.y - 2.0f, plot.width + 4.0f, plot.height + 4.0f), Field(), 3.0f);
+
     plStringView sText;
     if (m_Source == Source::None)
       sText = "No Play Scenario has run yet. Start one from the menu next to Play, or open a saved capture.";
@@ -1558,87 +1646,230 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
   auto toX = [&](double t)
   { return plot.x + static_cast<float>((t - fStart) / fSpan) * plot.width; };
 
-  // the scale: the busiest second either way
-  plUInt32 uiMax = 1;
+  // the rates of the direction shown, by category: each point is the second that ends with its bin
+  constexpr plUInt32 uiCategories = plNetworkTrafficCategory::Count;
+  const plUInt32 uiBins = m_Bins.GetCount();
+  plDynamicArray<double> rates; // uiBins x uiCategories
+  plDynamicArray<double> totals;
+  rates.SetCount(uiBins * uiCategories);
+  totals.SetCount(uiBins);
+  bool bUsed[uiCategories] = {};
+  double fMaxRate = 0.0;
   float fMaxRtt = 0.0f;
-  for (const Analysis::Second& second : seconds)
+  bool bLoss = false;
+  for (plUInt32 i = 0; i < uiBins; ++i)
   {
-    plUInt32 uiSent = 0, uiReceived = 0;
-    for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
+    const plUInt32 uiFirst = i + 1 >= s_uiRateBins ? i + 1 - s_uiRateBins : 0;
+    const double fSeconds = static_cast<double>(i - uiFirst + 1) * s_fBinSeconds;
+    for (plUInt32 c = 0; c < uiCategories; ++c)
     {
-      uiSent += second.m_Sent[c];
-      uiReceived += second.m_Received[c];
-    }
-    uiMax = plMath::Max(uiMax, plMath::Max(uiSent, uiReceived));
-    fMaxRtt = plMath::Max(fMaxRtt, second.m_fMaxRttMs);
-  }
+      plUInt64 uiBytes = 0;
+      for (plUInt32 b = uiFirst; b <= i; ++b)
+        uiBytes += m_bShowReceived ? m_Bins[b].m_Received[c] : m_Bins[b].m_Sent[c];
 
-  const float fHalf = plot.height * 0.5f;
-  const float fMid = plot.y + fHalf;
-
-  // the axis and its labels
-  m_Writer.Line(plVec2(plot.x, fMid), plVec2(plot.x + plot.width, fMid), Border());
-  m_Writer.Line(plVec2(plot.x, plot.y + fHalf * 0.5f), plVec2(plot.x + plot.width, plot.y + fHalf * 0.5f), Line(), 1.0f, 3.0f, 3.0f);
-  m_Writer.Line(plVec2(plot.x, fMid + fHalf * 0.5f), plVec2(plot.x + plot.width, fMid + fHalf * 0.5f), Line(), 1.0f, 3.0f, 3.0f);
-
-  const plString sScale = Analysis::FormatRate(uiMax);
-  m_Writer.Text(plRectFloat(area.x, plot.y - 2.0f, s_fAxisWidth - 6.0f, 12.0f), sScale, Dim(), MinFontSize, plUiTextHAlign::Right);
-  m_Writer.Text(plRectFloat(area.x, plot.y + 10.0f, s_fAxisWidth - 6.0f, 12.0f), "sent \xE2\x86\x91", Muted(), MinFontSize, plUiTextHAlign::Right);
-  m_Writer.Text(plRectFloat(area.x, plot.y + plot.height - 22.0f, s_fAxisWidth - 6.0f, 12.0f), "received \xE2\x86\x93", Muted(), MinFontSize, plUiTextHAlign::Right);
-  m_Writer.Text(plRectFloat(area.x, plot.y + plot.height - 10.0f, s_fAxisWidth - 6.0f, 12.0f), sScale, Dim(), MinFontSize, plUiTextHAlign::Right);
-
-  // the bars, stacked by category
-  const float fColumn = plot.width / static_cast<float>(fSpan);
-  const float fBar = fColumn > 6.0f ? fColumn * 0.75f : plMath::Max(1.0f, fColumn - 1.0f);
-  for (plUInt32 i = 0; i < seconds.GetCount(); ++i)
-  {
-    const Analysis::Second& second = seconds[i];
-    const float x = toX(second.m_fStart) + (fColumn - fBar) * 0.5f;
-
-    float fUp = fMid, fDown = fMid;
-    for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
-    {
-      const plColorGammaUB color = CategoryColor(c);
-      if (second.m_Sent[c] > 0)
-      {
-        const float h = fHalf * static_cast<float>(second.m_Sent[c]) / static_cast<float>(uiMax);
-        m_Writer.Rect(plRectFloat(x, fUp - h, fBar, h), color);
-        fUp -= h;
-      }
-      if (second.m_Received[c] > 0)
-      {
-        const float h = fHalf * static_cast<float>(second.m_Received[c]) / static_cast<float>(uiMax);
-        m_Writer.Rect(plRectFloat(x, fDown, fBar, h), WithAlpha(color, 170));
-        fDown += h;
-      }
+      rates[i * uiCategories + c] = static_cast<double>(uiBytes) / fSeconds;
+      totals[i] += rates[i * uiCategories + c];
+      bUsed[c] |= uiBytes > 0;
     }
 
-    // where the budget held updates back, and where packets were lost
-    if (second.m_uiBudgetSkips > 0)
-      m_Writer.Rect(plRectFloat(x, plot.y - 8.0f, fBar, 4.0f), Warning());
-    if (second.m_uiPacketsLost > 0)
-      m_Writer.Rect(plRectFloat(x, plot.y + plot.height + 3.0f, fBar, 4.0f), Danger());
+    fMaxRate = plMath::Max(fMaxRate, totals[i]);
+    fMaxRtt = plMath::Max(fMaxRtt, m_Bins[i].m_fMaxRttMs);
+    bLoss |= m_Bins[i].m_uiLost > 0;
   }
 
-  // the worst round trip, on its own scale at the right
-  if (fMaxRtt > 0.0f)
+  // in kilobytes from 1 kB/s on, so that the scale and its half read "2.0 kB/s" and "1.0 kB/s", not "1000 B/s"
+  const double fRateFloor = plMath::Max(fMaxRate * 1.1, 100.0);
+  const double fRateScale = fRateFloor >= 1024.0 ? NiceCeil(fRateFloor / 1024.0) * 1024.0 : NiceCeil(fRateFloor);
+  const double fRttScale = NiceCeil(plMath::Max(static_cast<double>(fMaxRtt) * 1.1, 50.0));
+
+  // the values in the lane titles: the bin under the pointer, otherwise the newest
+  const plUInt32 uiShown = m_iHoverBin >= 0 && m_iHoverBin < static_cast<plInt32>(uiBins) ? static_cast<plUInt32>(m_iHoverBin) : uiBins - 1;
+
+  const plColorGammaUB rttColor = plColorScheme::LightUI(plColorScheme::Teal);
+
+  constexpr float fTitleHeight = 18.0f;
+  constexpr float fLaneGap = 10.0f;
+  const float fBandwidthHeight = plMath::Round((plot.height - fLaneGap) * 0.62f);
+  const plRectFloat bandwidthLane(plot.x, plot.y, plot.width, fBandwidthHeight);
+  const plRectFloat rttLane(plot.x, plot.y + fBandwidthHeight + fLaneGap, plot.width, plot.height - fBandwidthHeight - fLaneGap);
+
+  // a lane: its background, its title with keyed values, and a scale with gridlines at half and full; returns the data area
+  struct Key
   {
-    const float fRttScale = plMath::Max(fMaxRtt * 1.15f, 50.0f);
-    plHybridArray<plVec2, 64> points;
-    for (const Analysis::Second& second : seconds)
+    plString m_sText;
+    plColorGammaUB m_Color;
+    bool m_bSwatch = false;
+  };
+  auto drawLane = [&](const plRectFloat& lane, plStringView sTitle, plArrayPtr<const Key> keys, const plString& sTop, const plString& sHalf, const plString& sZero) -> plRectFloat
+  {
+    m_Writer.Rect(plRectFloat(lane.x - 2.0f, lane.y - 2.0f, lane.width + 4.0f, lane.height + 4.0f), Field(), 3.0f);
+
+    // the bandwidth lane has no title: the Sent and Received buttons sit there
+    float x = lane.x + 8.0f;
+    if (sTitle.IsEmpty())
     {
-      if (second.m_fMaxRttMs <= 0.0f)
+      x = lane.x + s_fGraphTabsWidth + 14.0f;
+    }
+    else
+    {
+      const float fTitle = MeasureText(sTitle, FontSize - 2);
+      m_Writer.Text(plRectFloat(x, lane.y + 1.0f, fTitle + 4.0f, fTitleHeight), sTitle, Foreground(), FontSize - 2);
+      x += fTitle + 16.0f;
+    }
+
+    const float fKeyY = lane.y + 1.0f + fTitleHeight * 0.5f;
+    for (const Key& key : keys)
+    {
+      const float fText = MeasureText(key.m_sText, FontSize - 2);
+      const float fSwatch = key.m_bSwatch ? 9.0f : 12.0f;
+      if (x + fSwatch + 5.0f + fText > lane.x + lane.width - 8.0f)
+        break;
+
+      if (key.m_bSwatch)
+        m_Writer.Rect(plRectFloat(x, fKeyY - 4.5f, 9.0f, 9.0f), key.m_Color, 1.5f);
+      else
+        m_Writer.Line(plVec2(x, fKeyY), plVec2(x + 12.0f, fKeyY), key.m_Color, 2.0f);
+      m_Writer.Text(plRectFloat(x + fSwatch + 5.0f, lane.y + 1.0f, fText + 4.0f, fTitleHeight), key.m_sText, Muted(), FontSize - 2);
+      x += fSwatch + 5.0f + fText + 16.0f;
+    }
+
+    const plRectFloat data(lane.x, lane.y + fTitleHeight + 4.0f, lane.width, plMath::Max(10.0f, lane.height - fTitleHeight - 6.0f));
+    const float fHalfY = data.y + data.height * 0.5f;
+    m_Writer.Line(plVec2(data.x, data.y), plVec2(data.x + data.width, data.y), Line(), 1.0f, 3.0f, 3.0f);
+    m_Writer.Line(plVec2(data.x, fHalfY), plVec2(data.x + data.width, fHalfY), Line(), 1.0f, 3.0f, 3.0f);
+    m_Writer.Line(plVec2(data.x, data.y + data.height), plVec2(data.x + data.width, data.y + data.height), Border());
+
+    const float fLabelX = area.x;
+    const float fLabelWidth = s_fAxisWidth - 8.0f;
+    m_Writer.Text(plRectFloat(fLabelX, data.y - 6.0f, fLabelWidth, 12.0f), sTop, Dim(), MinFontSize, plUiTextHAlign::Right);
+    m_Writer.Text(plRectFloat(fLabelX, fHalfY - 6.0f, fLabelWidth, 12.0f), sHalf, Dim(), MinFontSize, plUiTextHAlign::Right);
+    m_Writer.Text(plRectFloat(fLabelX, data.y + data.height - 6.0f, fLabelWidth, 12.0f), sZero, Dim(), MinFontSize, plUiTextHAlign::Right);
+    return data;
+  };
+
+  // bandwidth of the direction shown, stacked by category, with the total as a line on top
+  {
+    plStringBuilder sTotal;
+    sTotal.SetFormat("{} {}", m_bShowReceived ? "Received" : "Sent", Analysis::FormatRate(totals[uiShown]));
+    plHybridArray<Key, uiCategories + 1> keys;
+    keys.PushBack({sTotal, Foreground(), false});
+    for (plUInt32 c = 0; c < uiCategories; ++c)
+    {
+      if (bUsed[c])
+        keys.PushBack({plString(plNetworkTrafficCategory::GetName(static_cast<plNetworkTrafficCategory::Enum>(c))), CategoryColor(c), true});
+    }
+
+    const plRectFloat data = drawLane(bandwidthLane, {}, keys, Analysis::FormatRate(fRateScale), Analysis::FormatRate(fRateScale * 0.5), "0");
+
+    const float fBottom = data.y + data.height;
+    auto toY = [&](double fRate)
+    { return fBottom - static_cast<float>(plMath::Min(fRate / fRateScale, 1.0)) * data.height; };
+
+    // the points: one per bin at its end, and the start of the first bin so that one bin still shows a step
+    plDynamicArray<float> xs;
+    xs.Reserve(uiBins + 1);
+    xs.PushBack(toX(m_fBinsStart));
+    for (plUInt32 i = 0; i < uiBins; ++i)
+      xs.PushBack(toX(m_fBinsStart + (i + 1) * s_fBinSeconds));
+    auto pointRate = [&](plUInt32 uiPoint, plUInt32 c) -> double
+    { return rates[(uiPoint == 0 ? 0 : uiPoint - 1) * uiCategories + c]; };
+
+    // each category's band between the ones below it and itself
+    plDynamicArray<double> lower, upper;
+    lower.SetCount(xs.GetCount());
+    upper.SetCount(xs.GetCount());
+    plDynamicArray<plVec2> band;
+    for (plUInt32 c = 0; c < uiCategories; ++c)
+    {
+      if (!bUsed[c])
         continue;
-      points.PushBack(plVec2(toX(second.m_fStart + 0.5), plot.y + plot.height * (1.0f - second.m_fMaxRttMs / fRttScale)));
+
+      for (plUInt32 p = 0; p < xs.GetCount(); ++p)
+        upper[p] = lower[p] + pointRate(p, c);
+
+      band.Clear();
+      for (plUInt32 p = 1; p < xs.GetCount(); ++p)
+      {
+        const plVec2 a0(xs[p - 1], toY(lower[p - 1])), a1(xs[p - 1], toY(upper[p - 1]));
+        const plVec2 b0(xs[p], toY(lower[p])), b1(xs[p], toY(upper[p]));
+        band.PushBack(a1);
+        band.PushBack(b1);
+        band.PushBack(b0);
+        band.PushBack(a1);
+        band.PushBack(b0);
+        band.PushBack(a0);
+      }
+      m_Writer.Triangles(band, WithAlpha(CategoryColor(c), 200));
+
+      lower = upper;
     }
 
-    if (points.GetCount() >= 2)
-      m_Writer.Polyline(points, WithAlpha(Foreground(), 220), 1.5f);
-    else if (points.GetCount() == 1)
-      m_Writer.Circle(points[0], 2.5f, Foreground());
+    plDynamicArray<plVec2> totalLine;
+    totalLine.Reserve(xs.GetCount());
+    for (plUInt32 p = 0; p < xs.GetCount(); ++p)
+      totalLine.PushBack(plVec2(xs[p], toY(lower[p])));
+    m_Writer.Polyline(totalLine, Foreground(), 1.5f);
 
-    m_Writer.Text(plRectFloat(plot.x + plot.width + 6.0f, plot.y - 2.0f, s_fRttAxisWidth - 8.0f, 12.0f), FormatMs(fRttScale), Dim(), MinFontSize);
-    m_Writer.Text(plRectFloat(plot.x + plot.width + 6.0f, plot.y + 10.0f, s_fRttAxisWidth - 8.0f, 12.0f), "RTT", Muted(), MinFontSize);
+    // where the budget held updates back
+    for (plUInt32 i = 0; i < uiBins; ++i)
+    {
+      if (m_Bins[i].m_uiSkips > 0)
+      {
+        const float x = toX(m_fBinsStart + i * s_fBinSeconds);
+        m_Writer.Rect(plRectFloat(x, fBottom - 4.0f, plMath::Max(2.0f, toX(m_fBinsStart + (i + 1) * s_fBinSeconds) - x), 4.0f), Warning());
+      }
+    }
+  }
+
+  // round trip: the worst connection's, and where packets were lost
+  {
+    plStringBuilder sRtt;
+    if (m_Bins[uiShown].m_fMaxRttMs > 0.0f)
+      sRtt.SetFormat("Worst connection {}", FormatMs(m_Bins[uiShown].m_fMaxRttMs));
+    else
+      sRtt = "Worst connection \xE2\x80\x94";
+
+    plHybridArray<Key, 2> keys;
+    keys.PushBack({sRtt, rttColor, false});
+    if (bLoss)
+      keys.PushBack({plString("Packets lost"), Danger(), true});
+
+    const plRectFloat data = drawLane(rttLane, "Round trip", keys, FormatMs(static_cast<float>(fRttScale)), FormatMs(static_cast<float>(fRttScale * 0.5)), "0");
+    const float fBottom = data.y + data.height;
+
+    // a bin without a connection breaks the line
+    plDynamicArray<plVec2> line;
+    auto flush = [&]()
+    {
+      if (line.GetCount() >= 2)
+        m_Writer.Polyline(line, rttColor, 1.5f);
+      else if (line.GetCount() == 1)
+        m_Writer.Circle(line[0], 2.0f, rttColor);
+      line.Clear();
+    };
+
+    for (plUInt32 i = 0; i < uiBins; ++i)
+    {
+      const ChartBin& bin = m_Bins[i];
+      if (bin.m_fMaxRttMs <= 0.0f)
+      {
+        flush();
+        continue;
+      }
+
+      const float y = fBottom - static_cast<float>(plMath::Min(static_cast<double>(bin.m_fMaxRttMs) / fRttScale, 1.0)) * data.height;
+      line.PushBack(plVec2(toX(m_fBinsStart + (i + 0.5) * s_fBinSeconds), y));
+    }
+    flush();
+
+    for (plUInt32 i = 0; i < uiBins; ++i)
+    {
+      if (m_Bins[i].m_uiLost > 0)
+      {
+        const float x = toX(m_fBinsStart + i * s_fBinSeconds);
+        m_Writer.Rect(plRectFloat(x, fBottom - 4.0f, plMath::Max(2.0f, toX(m_fBinsStart + (i + 1) * s_fBinSeconds) - x), 4.0f), Danger());
+      }
+    }
   }
 
   // the range shown: everything outside it is dimmed
@@ -1649,14 +1880,17 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     {
       const float xFrom = plMath::Clamp(toX(fFrom), plot.x, plot.x + plot.width);
       const float xTo = plMath::Clamp(toX(fTo), plot.x, plot.x + plot.width);
-      const plColorGammaUB dim = WithAlpha(Background(), 170);
+      const plColorGammaUB dim = WithAlpha(Background(), 150);
       if (xFrom > plot.x)
         m_Writer.Rect(plRectFloat(plot.x, plot.y, xFrom - plot.x, plot.height), dim);
       if (xTo < plot.x + plot.width)
         m_Writer.Rect(plRectFloat(xTo, plot.y, plot.x + plot.width - xTo, plot.height), dim);
 
-      m_Writer.Line(plVec2(xFrom, plot.y), plVec2(xFrom, plot.y + plot.height), Accent());
-      m_Writer.Line(plVec2(xTo, plot.y), plVec2(xTo, plot.y + plot.height), Accent());
+      if (m_bHasSelection)
+      {
+        m_Writer.Line(plVec2(xFrom, plot.y), plVec2(xFrom, plot.y + plot.height), Accent());
+        m_Writer.Line(plVec2(xTo, plot.y), plVec2(xTo, plot.y + plot.height), Accent());
+      }
     }
   }
 
@@ -1673,10 +1907,11 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
       }
     }
 
-    for (double t = plMath::Ceil(seconds[0].m_fStart / fStep) * fStep; t <= fEnd + 0.001; t += fStep)
+    const float fAxisY = plot.y + plot.height;
+    for (double t = plMath::Ceil(m_fBinsStart / fStep) * fStep; t <= fEnd + 0.001; t += fStep)
     {
       const float x = toX(t);
-      m_Writer.Line(plVec2(x, plot.y + plot.height), plVec2(x, plot.y + plot.height + 4.0f), Border());
+      m_Writer.Line(plVec2(x, fAxisY + 2.0f), plVec2(x, fAxisY + 6.0f), Border());
 
       plUiTextHAlign::Enum align = plUiTextHAlign::Center;
       if (x - 30.0f < plot.x)
@@ -1684,62 +1919,78 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
       else if (x + 30.0f > plot.x + plot.width)
         align = plUiTextHAlign::Right;
       const float fLabelX = plMath::Clamp(x - 30.0f, plot.x, plot.x + plot.width - 60.0f);
-      m_Writer.Text(plRectFloat(fLabelX, plot.y + plot.height + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(t), Dim(), MinFontSize, align);
+      m_Writer.Text(plRectFloat(fLabelX, fAxisY + 8.0f, 60.0f, 12.0f), Analysis::FormatTime(t), Dim(), MinFontSize, align);
     }
   }
 
-  // the second under the pointer
-  if (m_iHoverSecond >= 0 && m_iHoverSecond < static_cast<plInt32>(seconds.GetCount()) && m_fDragStart < 0.0)
+  // the bin under the pointer: a line through both lanes and the second it closes
+  if (m_iHoverBin >= 0 && m_iHoverBin < static_cast<plInt32>(uiBins) && m_fDragStart < 0.0)
   {
-    const Analysis::Second& second = seconds[m_iHoverSecond];
-    const float x = toX(second.m_fStart);
-    m_Writer.Rect(plRectFloat(x, plot.y, fColumn, plot.height), plColorGammaUB(255, 255, 255, 28));
+    const plUInt32 uiBin = static_cast<plUInt32>(m_iHoverBin);
+    const double fBinEnd = m_fBinsStart + (uiBin + 1) * s_fBinSeconds;
+    const float x = toX(fBinEnd);
+    m_Writer.Line(plVec2(x, plot.y), plVec2(x, plot.y + plot.height), WithAlpha(Foreground(), 120));
 
-    plUInt32 uiSent = 0, uiReceived = 0;
+    // the categories over the same second as the rates
+    const plUInt32 uiFirst = uiBin + 1 >= s_uiRateBins ? uiBin + 1 - s_uiRateBins : 0;
+    const double fSeconds = static_cast<double>(uiBin - uiFirst + 1) * s_fBinSeconds;
+    plUInt64 categoryBytes[plNetworkTrafficCategory::Count] = {};
+    plUInt32 uiMessages = 0, uiLost = 0, uiSkips = 0;
+    for (plUInt32 i = uiFirst; i <= uiBin; ++i)
+    {
+      for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
+        categoryBytes[c] += m_Bins[i].m_Sent[c] + m_Bins[i].m_Received[c];
+      uiMessages += m_Bins[i].m_uiMessages;
+      uiLost += m_Bins[i].m_uiLost;
+      uiSkips += m_Bins[i].m_uiSkips;
+    }
+
     plHybridArray<plUInt32, plNetworkTrafficCategory::Count> categories;
     for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
     {
-      uiSent += second.m_Sent[c];
-      uiReceived += second.m_Received[c];
-      if (second.m_Sent[c] + second.m_Received[c] > 0)
+      if (categoryBytes[c] > 0)
         categories.PushBack(c);
     }
     categories.Sort([&](plUInt32 a, plUInt32 b)
-      { return second.m_Sent[a] + second.m_Received[a] > second.m_Sent[b] + second.m_Received[b]; });
+      { return categoryBytes[a] > categoryBytes[b]; });
     if (categories.GetCount() > 4)
       categories.SetCount(4);
 
     plHybridArray<plString, 8> lines;
     {
       plStringBuilder s;
-      s.SetFormat("{} \xE2\x80\x93 {}", Analysis::FormatTime(second.m_fStart), Analysis::FormatTime(second.m_fStart + 1.0));
+      s.SetFormat("{} \xE2\x80\x93 {}", Analysis::FormatTime(fBinEnd - fSeconds), Analysis::FormatTime(fBinEnd));
       lines.PushBack(s);
-      s.SetFormat("sent {}  \xC2\xB7  received {}", Analysis::FormatRate(uiSent), Analysis::FormatRate(uiReceived));
+      double fSent, fReceived;
+      GetRates(uiBin, fSent, fReceived);
+      s.SetFormat("sent {}  \xC2\xB7  received {}", Analysis::FormatRate(fSent), Analysis::FormatRate(fReceived));
       lines.PushBack(s);
-      if (second.m_fMaxRttMs > 0.0f)
+      s.SetFormat("{} messages a second", FormatPerSecond(uiMessages / fSeconds));
+      lines.PushBack(s);
+      if (m_Bins[uiBin].m_fMaxRttMs > 0.0f)
       {
-        s.SetFormat("round trip up to {}", FormatMs(second.m_fMaxRttMs));
+        s.SetFormat("worst round trip {}", FormatMs(m_Bins[uiBin].m_fMaxRttMs));
         lines.PushBack(s);
       }
-      if (second.m_uiPacketsLost > 0)
+      if (uiLost > 0)
       {
-        s.SetFormat("{} packets lost", second.m_uiPacketsLost);
+        s.SetFormat("{} packets lost", uiLost);
         lines.PushBack(s);
       }
-      if (second.m_uiBudgetSkips > 0)
+      if (uiSkips > 0)
       {
-        s.SetFormat("{} updates held back by the budget", second.m_uiBudgetSkips);
+        s.SetFormat("{} updates held back by the budget", uiSkips);
         lines.PushBack(s);
       }
     }
 
     constexpr float fLine = 15.0f;
-    const float fBoxWidth = 230.0f;
+    const float fBoxWidth = 240.0f;
     const float fBoxHeight = 8.0f + (lines.GetCount() + categories.GetCount()) * fLine + 6.0f;
-    float fBoxX = x + fColumn + 8.0f;
+    float fBoxX = x + 10.0f;
     if (fBoxX + fBoxWidth > area.x + area.width - 4.0f)
-      fBoxX = x - fBoxWidth - 8.0f;
-    const float fBoxY = plot.y + 2.0f;
+      fBoxX = x - fBoxWidth - 10.0f;
+    const float fBoxY = plot.y + fTitleHeight + 6.0f;
 
     const plRectFloat box(fBoxX, fBoxY, fBoxWidth, fBoxHeight);
     m_Writer.Rect(box, Raised(), 4.0f);
@@ -1754,7 +2005,7 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     for (plUInt32 c : categories)
     {
       plStringBuilder s;
-      s.SetFormat("{}  {}", plNetworkTrafficCategory::GetName(static_cast<plNetworkTrafficCategory::Enum>(c)), Analysis::FormatSize(second.m_Sent[c] + second.m_Received[c]));
+      s.SetFormat("{}  {}", plNetworkTrafficCategory::GetName(static_cast<plNetworkTrafficCategory::Enum>(c)), Analysis::FormatRate(categoryBytes[c] / fSeconds));
       m_Writer.Rect(plRectFloat(fBoxX + 10.0f, y + 4.0f, 7.0f, 7.0f), CategoryColor(c), 1.5f);
       m_Writer.Text(plRectFloat(fBoxX + 22.0f, y, fBoxWidth - 32.0f, fLine), s, Muted(), FontSize - 2);
       y += fLine;
@@ -1766,20 +2017,12 @@ void plNetworkProfilerPanel::DrawLegend(const plRectFloat& area)
 {
   using namespace plEditorUi;
 
-  if (m_Analysis.m_Seconds.IsEmpty())
+  if (m_Bins.IsEmpty())
     return;
 
-  // the categories that carried traffic
-  bool bUsed[plNetworkTrafficCategory::Count] = {};
-  bool bRtt = false, bSkips = false, bLoss = false;
-  for (const Analysis::Second& second : m_Analysis.m_Seconds)
-  {
-    for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
-      bUsed[c] |= second.m_Sent[c] + second.m_Received[c] > 0;
-    bRtt |= second.m_fMaxRttMs > 0.0f;
-    bSkips |= second.m_uiBudgetSkips > 0;
-    bLoss |= second.m_uiPacketsLost > 0;
-  }
+  bool bSkips = false;
+  for (const ChartBin& bin : m_Bins)
+    bSkips |= bin.m_uiSkips > 0;
 
   // the range, at the right
   plStringBuilder sRange;
@@ -1789,86 +2032,65 @@ void plNetworkProfilerPanel::DrawLegend(const plRectFloat& area)
     if (m_bHasSelection)
       sRange.SetFormat("Selected {} \xE2\x80\x93 {}  \xC2\xB7  double-click clears", Analysis::FormatTime(fFrom), Analysis::FormatTime(fTo));
     else if (fTo > fFrom)
-      sRange.SetFormat("Last {} s  \xC2\xB7  drag to select a range", m_uiWindowSeconds);
+      sRange.SetFormat("The tables cover the last {} s  \xC2\xB7  drag to select a range", m_uiWindowSeconds);
     else
-      sRange.SetFormat("Whole capture ({})  \xC2\xB7  drag to select a range", Analysis::FormatTime(m_Analysis.m_fCaptureEnd - m_Analysis.m_fCaptureStart));
+      sRange.SetFormat("The tables cover the whole capture ({})  \xC2\xB7  drag to select a range", Analysis::FormatTime(m_Analysis.m_fCaptureEnd - m_Analysis.m_fCaptureStart));
   }
   const float fRangeWidth = MeasureText(sRange, MinFontSize) + 8.0f;
   m_Writer.Text(plRectFloat(area.x + area.width - fRangeWidth - 8.0f, area.y, fRangeWidth, area.height), sRange, Dim(), MinFontSize, plUiTextHAlign::Right);
 
-  const float fRight = area.x + area.width - fRangeWidth - 16.0f;
-  float x = area.x + s_fAxisWidth;
-  const float fMid = area.y + area.height * 0.5f;
+  // what the lines mean
+  plStringView sNote = "Rates are averaged over the second up to each point.";
+  m_Writer.Text(plRectFloat(area.x + s_fAxisWidth, area.y, MeasureText(sNote, MinFontSize) + 4.0f, area.height), sNote, Dim(), MinFontSize);
 
-  auto addItem = [&](plStringView sLabel, const plColorGammaUB& color, bool bLine)
-  {
-    const float fLabel = MeasureText(sLabel, MinFontSize);
-    if (x + 14.0f + fLabel > fRight)
-      return;
-
-    if (bLine)
-      m_Writer.Line(plVec2(x, fMid), plVec2(x + 10.0f, fMid), color, 1.5f);
-    else
-      m_Writer.Rect(plRectFloat(x + 1.0f, fMid - 4.0f, 8.0f, 8.0f), color, 1.5f);
-
-    m_Writer.Text(plRectFloat(x + 14.0f, area.y, fLabel + 4.0f, area.height), sLabel, Muted(), MinFontSize);
-    x += 14.0f + fLabel + 12.0f;
-  };
-
-  for (plUInt32 c = 0; c < plNetworkTrafficCategory::Count; ++c)
-  {
-    if (bUsed[c])
-      addItem(plNetworkTrafficCategory::GetName(static_cast<plNetworkTrafficCategory::Enum>(c)), CategoryColor(c), false);
-  }
-  if (bRtt)
-    addItem("round trip", Foreground(), true);
   if (bSkips)
-    addItem("budget held back", Warning(), false);
-  if (bLoss)
-    addItem("packets lost", Danger(), false);
+  {
+    float x = area.x + s_fAxisWidth + MeasureText(sNote, MinFontSize) + 20.0f;
+    const float fMid = area.y + area.height * 0.5f;
+    plStringView sLabel = "updates the bandwidth budget held back";
+    m_Writer.Rect(plRectFloat(x, fMid - 2.0f, 10.0f, 4.0f), Warning());
+    m_Writer.Text(plRectFloat(x + 14.0f, area.y, MeasureText(sLabel, MinFontSize) + 4.0f, area.height), sLabel, Muted(), MinFontSize);
+  }
 }
 
 void plNetworkProfilerPanel::GetTimelineSpan(double& out_fStart, double& out_fEnd) const
 {
-  const auto& seconds = m_Analysis.m_Seconds;
-  if (seconds.IsEmpty())
+  if (m_Bins.IsEmpty())
   {
     out_fStart = 0.0;
     out_fEnd = s_fTimelineSeconds;
     return;
   }
 
-  out_fEnd = seconds.PeekBack().m_fStart + 1.0;
-  out_fStart = plMath::Min(seconds[0].m_fStart, out_fEnd - s_fTimelineSeconds);
+  out_fEnd = m_fBinsStart + m_Bins.GetCount() * s_fBinSeconds;
+  out_fStart = plMath::Min(m_fBinsStart, out_fEnd - s_fTimelineSeconds);
 }
 
 double plNetworkProfilerPanel::TimeAt(float x) const
 {
-  const auto& seconds = m_Analysis.m_Seconds;
-  if (seconds.IsEmpty() || m_PlotRect.width <= 0.0f)
+  if (m_Bins.IsEmpty() || m_PlotRect.width <= 0.0f)
     return 0.0;
 
   double fStart, fEnd;
   GetTimelineSpan(fStart, fEnd);
   const double f = plMath::Clamp(static_cast<double>((x - m_PlotRect.x) / m_PlotRect.width), 0.0, 1.0);
-  return plMath::Clamp(fStart + f * (fEnd - fStart), seconds[0].m_fStart, fEnd);
+  return plMath::Clamp(fStart + f * (fEnd - fStart), m_fBinsStart, fEnd);
 }
 
-plInt32 plNetworkProfilerPanel::SecondAt(float x) const
+plInt32 plNetworkProfilerPanel::BinAt(float x) const
 {
-  const auto& seconds = m_Analysis.m_Seconds;
-  if (seconds.IsEmpty() || m_PlotRect.width <= 0.0f || x < m_PlotRect.x || x >= m_PlotRect.x + m_PlotRect.width)
+  if (m_Bins.IsEmpty() || m_PlotRect.width <= 0.0f || x < m_PlotRect.x || x >= m_PlotRect.x + m_PlotRect.width)
     return -1;
 
-  // the empty part of the timeline before the capture began has no second
+  // the empty part of the timeline before the capture began has no bin
   double fStart, fEnd;
   GetTimelineSpan(fStart, fEnd);
   const double t = fStart + static_cast<double>((x - m_PlotRect.x) / m_PlotRect.width) * (fEnd - fStart);
-  if (t < seconds[0].m_fStart)
+  if (t < m_fBinsStart)
     return -1;
 
-  const plInt32 iSecond = static_cast<plInt32>(plMath::Floor(t - seconds[0].m_fStart));
-  return plMath::Clamp<plInt32>(iSecond, 0, static_cast<plInt32>(seconds.GetCount()) - 1);
+  const plInt32 iBin = static_cast<plInt32>(plMath::Floor((t - m_fBinsStart) / s_fBinSeconds));
+  return plMath::Clamp<plInt32>(iBin, 0, static_cast<plInt32>(m_Bins.GetCount()) - 1);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1887,10 +2109,10 @@ void plNetworkProfilerPanel::OnPointer(const plEditorUiPointerEvent& event)
   {
     case plEditorUiPointerEvent::Type::Move:
     {
-      const plInt32 iHover = bInPlot ? SecondAt(vPos.x) : -1;
-      if (iHover != m_iHoverSecond)
+      const plInt32 iHover = bInPlot ? BinAt(vPos.x) : -1;
+      if (iHover != m_iHoverBin)
       {
-        m_iHoverSecond = iHover;
+        m_iHoverBin = iHover;
         Draw();
       }
       break;
@@ -1901,7 +2123,7 @@ void plNetworkProfilerPanel::OnPointer(const plEditorUiPointerEvent& event)
     {
       if (event.m_Type == plEditorUiPointerEvent::Type::DragStart)
       {
-        if (event.m_Button != plEditorUiPointerEvent::Button::Left || m_Analysis.m_Seconds.IsEmpty() || !m_PlotRect.Contains(event.m_vDragStartPosition - vOrigin))
+        if (event.m_Button != plEditorUiPointerEvent::Button::Left || m_Bins.IsEmpty() || !m_PlotRect.Contains(event.m_vDragStartPosition - vOrigin))
           break;
 
         m_fDragStart = TimeAt(event.m_vDragStartPosition.x - vOrigin.x);
@@ -1917,7 +2139,7 @@ void plNetworkProfilerPanel::OnPointer(const plEditorUiPointerEvent& event)
       m_fSelectTo = plMath::Ceil(plMath::Max(m_fDragStart, fTime));
       if (m_fSelectTo <= m_fSelectFrom)
         m_fSelectTo = m_fSelectFrom + 1.0;
-      m_iHoverSecond = -1;
+      m_iHoverBin = -1;
       Draw();
       break;
     }
@@ -1952,9 +2174,9 @@ void plNetworkProfilerPanel::OnPointer(const plEditorUiPointerEvent& event)
 
 void plNetworkProfilerPanel::OnPointerLeft()
 {
-  if (m_iHoverSecond >= 0)
+  if (m_iHoverBin >= 0)
   {
-    m_iHoverSecond = -1;
+    m_iHoverBin = -1;
     Draw();
   }
 }
@@ -2026,6 +2248,12 @@ void plNetworkProfilerPanel::OnUiEvent(const plMsgUiEvent& event)
   else if (sId == "Profiler.show" && event.m_iItemIndex >= 0)
   {
     ShowFinding(static_cast<plUInt32>(event.m_iItemIndex));
+  }
+  else if (sId == "Profiler.graph.sent" || sId == "Profiler.graph.received")
+  {
+    m_bShowReceived = sId == "Profiler.graph.received";
+    m_bBuilt = false; // the buttons
+    RequestRedraw();
   }
   else if (sId == "Profiler.live")
   {

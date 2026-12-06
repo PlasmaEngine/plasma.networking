@@ -2,6 +2,7 @@
 
 #include <EditorUi/Content.h>
 #include <EditorUi/Runtime.h>
+#include <Foundation/Threading/TaskSystem.h>
 #include <Foundation/Types/SharedPtr.h>
 #include <Foundation/Types/UniquePtr.h>
 #include <GameUiPlugin/Elements/UiDrawList.h>
@@ -19,13 +20,15 @@ struct plEditorUiPointerEvent;
 /// sent and received, and what stands out.
 ///
 /// The instances are listed on the left, with Open capture under them. For the one selected the panel shows its whole
-/// capture: the instance saves it (net.profile save, over its admin console) once a second while Live is on, the panel
-/// loads it on a worker thread and analyses it with plNetworkProfileAnalysis. An instance that ended shows the capture
-/// it wrote; Open capture shows any .plNetCapture.
+/// capture: the instance saves it (net.profile save, over its admin console) four times a second while Live is on, the
+/// panel loads it on a worker thread and analyses it with plNetworkProfileAnalysis. An instance that ended shows the
+/// capture it wrote; Open capture shows any .plNetCapture.
 ///
-/// At the top, a summary strip (rates, round trip, loss, overhead, budget holds, messages) and a timeline: sent above
-/// the axis and received below, stacked by category, the worst round trip as a line, amber ticks where the budget held
-/// updates back and red ticks where packets were lost. Hovering shows a second's numbers; dragging selects a range,
+/// At the top, a summary strip (rates, round trip, loss, overhead, budget holds, messages) and a timeline of the last 60
+/// seconds in quarter-second steps, in two lanes: bandwidth (sent or received, picked with the Sent and Received buttons,
+/// stacked by category, the rate averaged over the second up to each point) with amber marks where the budget held
+/// updates back, and the worst connection's round trip with red marks where packets were lost. Hovering shows the
+/// numbers at a point; dragging selects a range,
 /// which everything else then shows; a double-click clears it. Below, tabs: Findings (each with Show, which selects the
 /// row and range it is about), Objects, Components, RPCs, Connections and Categories as sortable, filtered tables. The
 /// toolbar pauses the view, picks the window, changes the instance's conditions, adds a lag spike, disconnects a client
@@ -103,11 +106,30 @@ private:
   /// capture fills it from the right instead of stretching over it.
   void GetTimelineSpan(double& out_fStart, double& out_fEnd) const;
 
-  /// The capture time under a horizontal position in the drawing, clamped to the capture's seconds.
+  /// The capture time under a horizontal position in the drawing, clamped to the capture.
   double TimeAt(float x) const;
 
-  /// The timeline's second under a horizontal position in the drawing, or -1.
-  plInt32 SecondAt(float x) const;
+  /// The timeline's bin under a horizontal position in the drawing, or -1.
+  plInt32 BinAt(float x) const;
+
+  /// rief A quarter second of the capture, for the timeline.
+  struct ChartBin
+  {
+    plUInt32 m_Sent[plNetworkTrafficCategory::Count] = {};
+    plUInt32 m_Received[plNetworkTrafficCategory::Count] = {};
+    plUInt32 m_uiSent = 0;
+    plUInt32 m_uiReceived = 0;
+    plUInt32 m_uiMessages = 0;
+    plUInt32 m_uiLost = 0;
+    plUInt32 m_uiSkips = 0;
+    float m_fMaxRttMs = 0.0f;
+  };
+
+  /// Sorts the capture's samples into m_Bins; the bin still running at the end is left out.
+  void BuildBins();
+
+  /// Bytes sent and received a second, over the second that ends with the bin.
+  void GetRates(plUInt32 uiBin, double& out_fSent, double& out_fReceived) const;
 
   /// Where the numbers come from, for the toolbar.
   plString GetSourceText() const;
@@ -132,9 +154,13 @@ private:
   double m_fSelectFrom = 0.0;
   double m_fSelectTo = 0.0;
   double m_fDragStart = -1.0;  ///< capture time where a drag in the timeline began; below 0: none
-  plInt32 m_iHoverSecond = -1; ///< index into the analysis' seconds
+  plInt32 m_iHoverBin = -1;    ///< index into m_Bins
+  bool m_bShowReceived = false; ///< the bandwidth graph shows received bytes, not sent ones
+  plDynamicArray<ChartBin> m_Bins;
+  double m_fBinsStart = 0.0;
 
   plSharedPtr<PullJob> m_pPull; ///< the capture being fetched
+  plTaskGroupID m_PullTask;     ///< the task of the last pull, waited for when the panel goes away
   plTime m_LastPull;
   plString m_sPullError;
 
