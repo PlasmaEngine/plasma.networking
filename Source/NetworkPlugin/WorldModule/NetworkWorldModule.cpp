@@ -13,6 +13,7 @@
 #include <NetworkPlugin/Core/NetworkBandwidth.h>
 #include <NetworkPlugin/Core/NetworkMessages.h>
 #include <NetworkPlugin/Core/NetworkObjectManager.h>
+#include <NetworkPlugin/Core/NetworkProfiler.h>
 #include <NetworkPlugin/Core/NetworkRpc.h>
 #include <NetworkPlugin/Core/NetworkTime.h>
 #include <NetworkPlugin/WorldModule/NetworkWorldModule.h>
@@ -645,6 +646,8 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
       }
       case plNetworkEventTypeEnum::Message:
       {
+        PL_NETWORK_PROFILER_HOOK(plNetworkProfiler::RecordReceive(m_pPeer, event.m_Sender, plArrayPtr<const plUInt8>(event.m_Message.m_pBuffer, event.m_Message.m_uiLength)));
+
         plNetworkClient* pClient = GetClient(event.m_Sender);
        if (!pClient || pClient->m_ConnectionState == plNetworkConnectionState::Disconnecting ||
            pClient->m_ConnectionState == plNetworkConnectionState::Disconnected)
@@ -968,6 +971,37 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
   }
 
   m_pPeer->Update(dt);
+
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+  if (plNetworkProfiler::IsEnabled())
+  {
+    // the component's type and object name for a net ID, "Type.Function" for an RPC
+    auto resolve = [this](plNetworkTrafficCategory::Enum category, plUInt32 uiNetID, plUInt32 uiRpcID, plStringBuilder& out_sName, plStringBuilder& out_sObject)
+    {
+      if (category == plNetworkTrafficCategory::Spawn)
+        return; // object IDs, not component IDs
+
+      const plNetworkComponent* pComponent = uiNetID != 0 ? FindNetworkComponent(uiNetID) : nullptr;
+      if (pComponent != nullptr)
+      {
+        out_sObject = pComponent->GetOwner()->GetName();
+        if (out_sObject.IsEmpty())
+          out_sObject.SetFormat("#{}", uiNetID);
+        out_sName = pComponent->GetDynamicRTTI()->GetTypeName();
+      }
+
+      if (category == plNetworkTrafficCategory::Rpc)
+      {
+        if (const plNetworkRpcInfo* pRpc = m_RpcManager.GetRpcInfo(uiRpcID))
+          out_sName.SetFormat("{}.{}", pRpc->m_pComponentType != nullptr ? pRpc->m_pComponentType->GetTypeName() : plStringView("?"), pRpc->m_sFunctionName);
+        else
+          out_sName.Clear();
+      }
+    };
+
+    plNetworkProfiler::EndTick(m_pPeer, m_BandwidthManager.GetUpdatesSkipped(), plNetworkProfiler::NameResolver(resolve));
+  }
+#endif
 
   // Draw debug HUD (gated internally by the Networking.DrawInfo CVar)
   LogInfo();

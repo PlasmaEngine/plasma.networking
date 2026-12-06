@@ -1,5 +1,8 @@
 #include <EditorPluginNetworking/EditorPluginNetworkingPCH.h>
 
+#include <EditorPluginNetworking/PlayScenario/NetworkProfilerPanel.h>
+#include <EditorPluginNetworking/PlayScenario/PlayScenarioActions.h>
+#include <EditorPluginNetworking/PlayScenario/PlayScenarioRunner.h>
 #include <EditorPluginNetworking/PropertyGrid/ReplicationRowDecorator.h>
 #include <EditorUi/Widgets.h>
 #include <Foundation/Configuration/Plugin.h>
@@ -7,6 +10,7 @@
 
 static plNetworkReplicationRowDecorator s_NetworkReplicationDecorator;
 static plString s_sIconFolder;
+static plPlayScenarioRunner* s_pPlayScenarioRunner = nullptr;
 
 /// The package's editor icons (":/AssetIcons/...", ":/TypeIcons/..." are files under EditorIcons): the plugin
 /// binary sits in <package>/Bin/<config>, both in the source tree and in an installed copy.
@@ -44,10 +48,23 @@ PL_PLUGIN_ON_LOADED()
 
   plPropertyGridRowDecorator::Register(&s_NetworkReplicationDecorator);
   plPropertyMetaState::GetSingleton()->m_Events.AddEventHandler(NetworkReplicationPropertyMetaState);
+
+  s_pPlayScenarioRunner = PL_DEFAULT_NEW(plPlayScenarioRunner);
+  plPlayScenarioPanel::Register();
+  plNetworkProfilerPanel::Register();
+  plPlayScenarioActions::RegisterActions();
+  plPlayScenarioActions::MapActions();
 }
 
 PL_PLUGIN_ON_UNLOADED()
 {
+  plPlayScenarioActions::UnregisterActions();
+  plNetworkProfilerPanel::Unregister();
+  plPlayScenarioPanel::Unregister();
+
+  // ends every instance that still runs
+  PL_DEFAULT_DELETE(s_pPlayScenarioRunner);
+
   plPropertyMetaState::GetSingleton()->m_Events.RemoveEventHandler(NetworkReplicationPropertyMetaState);
   plPropertyGridRowDecorator::Unregister(&s_NetworkReplicationDecorator);
 

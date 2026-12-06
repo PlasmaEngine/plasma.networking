@@ -14,5 +14,13 @@ public class EditorPluginNetworkingModule : ModuleRules
         // Context menu items and the icon folder are EditorUi's.
         PlasmaPackageSdk.AddImportLibrary(this, context, "plEditorUi");
         PlasmaPackageSdk.AddImportLibrary(this, context, "plGameUiPlugin");
+
+        // Play Scenarios export the open scene (plSceneDocument) before they start the instances.
+        PublicIncludePaths.Add(System.IO.Path.Combine(PlasmaPackageSdk.Root, "Code", "EditorPlugins", "Scene"));
+        PlasmaPackageSdk.AddImportLibrary(this, context, "plEditorPluginScene");
+
+        // The network profiler panel talks to the instances' admin consoles over TCP.
+        if (context.Platform == TargetPlatform.Windows)
+            PrivateLibraries.Add("Ws2_32.lib");
     }
 }

@@ -3,6 +3,7 @@
 #include <NetworkPlugin/NetworkPluginPCH.h>
 
 #include <NetworkPlugin/Core/NetworkPeer.h>
+#include <NetworkPlugin/Core/NetworkProfiler.h>
 #include <NetworkPlugin/Core/Driver/DriverInterface.h>
 #include <Foundation/Profiling/Profiling.h>
 #include <Foundation/System/SystemInformation.h>
@@ -215,6 +216,8 @@ plResult plNetworkPeer::Enqueue(const plNetworkMessage& message, bool bToServer,
   buffer.m_ChannelType = message.GetChannelType();
   buffer.m_Data.SetCountUninitialized(message.m_uiLength);
   plMemoryUtils::Copy(buffer.m_Data.GetData(), message.m_pBuffer, message.m_uiLength);
+
+  PL_NETWORK_PROFILER_HOOK(plNetworkProfiler::RecordSend(this, buffer.m_Data, bToServer, targets));
   return PL_SUCCESS;
 }
 
@@ -288,6 +291,9 @@ void plNetworkPeer::DestroyPeer(plNetworkPeer* pPeer)
     PL_LOCK(s_PeersMutex);
     s_Peers.RemoveAndSwap(pPeer);
   }
+
+  // writes the -net.profile capture of the session that ends here
+  PL_NETWORK_PROFILER_HOOK(plNetworkProfiler::RemovePeer(pPeer));
   PL_DEFAULT_DELETE(pPeer);
 }
 

@@ -23,8 +23,10 @@ concurrency:
 
 env:
   PLASMA_CONFIGURATION: Development
-  # Move both with the engine release this package targets (the engine pins this package in TestPackages.json).
-  PLASMA_ENGINE_REF: ${{ inputs.engine_ref || 'v0.12.1' }}
+  # Move both with the engine release this package targets (the engine pins this package in TestPackages.json). The
+  # dedicated server, headless runs and the server admin console this version uses arrive with the engine's multiplayer
+  # development loop branch; this moves to its release tag once that is out.
+  PLASMA_ENGINE_REF: ${{ inputs.engine_ref || 'feat/multiplayer-dev-loop' }}
   PLASMA_JOLT_REF: ${{ inputs.jolt_ref || 'ff83b095dafe75d23e23740e38d6e2365d98fd4c' }}
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
@@ -117,11 +119,12 @@ jobs:
           "PLASMA_PACKAGE_PATH=$(Resolve-Path packages)" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Path logs -Force | Out-Null
 
-      # Only the engine libraries the plugin and the test link against: GameEngine pulls in Foundation, Core and RendererCore.
+      # The engine libraries the plugin and the test link against (GameEngine pulls in Foundation, Core and RendererCore),
+      # and the dedicated server and the Player the multiplayer smoke test runs.
       - name: Build the engine SDK
         working-directory: engine
         run: |
-          foreach ($target in 'GameEngine', 'TestFramework')
+          foreach ($target in 'GameEngine', 'TestFramework', 'PlasmaServer', 'Player')
           {
             Write-Host "::group::Build $target"
             plasmabuild build $target -p ${{ matrix.platform }} -a x64 -c $env:PLASMA_CONFIGURATION --no-color 2>&1 | Tee-Object -FilePath "../logs/engine-$target.log"
@@ -168,6 +171,48 @@ jobs:
           Select-String -Path (Join-Path $output 'networktest.log') -Pattern "Sub-Test '.*' (succeeded|failed)" | ForEach-Object { $_.Line.Trim() } >> $env:GITHUB_STEP_SUMMARY
           '```' >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { throw "NetworkTest failed ($code)" }
+
+      # A dedicated server and two headless clients on this machine: they connect, the server's admin console answers, and
+      # every process writes its network profile when it quits. Only the runtime plugins are built here, which a game or a
+      # server is content with.
+      - name: Multiplayer smoke test
+        run: |
+          $config = $env:PLASMA_CONFIGURATION
+          $platform = '${{ matrix.platform }}'
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          $python = if ($IsWindows) { 'python' } else { 'python3' }
+
+          # a project with nothing but the two packages' runtime plugins, the packages linked in as the editor installs them
+          $project = Join-Path $env:RUNNER_TEMP 'MultiplayerSmoke'
+          Copy-Item -Recurse packages/plasma.networking/Tests/MultiplayerSmoke $project
+          foreach ($package in 'plasma.networking', 'plasma.jolt')
+          {
+            $folder = New-Item -ItemType Directory -Force -Path (Join-Path $project "Plugins/$package")
+            $target = Resolve-Path "packages/$package"
+            if ($IsWindows) { New-Item -ItemType Junction -Path (Join-Path $folder '1.0.0') -Target $target | Out-Null }
+            else { New-Item -ItemType SymbolicLink -Path (Join-Path $folder '1.0.0') -Target $target | Out-Null }
+          }
+
+          $engineBin = Resolve-Path "$env:PLASMA_SDK_ROOT/Binaries/${platform}_$config"
+          $directories = @(
+            (Resolve-Path "packages/plasma.networking/Bin/${platform}_x64_$config"),
+            (Resolve-Path "packages/plasma.jolt/Bin/${platform}_x64_$config"),
+            $engineBin)
+          $separator = [IO.Path]::PathSeparator
+          if ($IsWindows) { $env:PATH = ($directories -join $separator) + $separator + $env:PATH }
+          else { $env:LD_LIBRARY_PATH = ($directories -join $separator) + $separator + $env:LD_LIBRARY_PATH }
+
+          $output = Join-Path (Resolve-Path logs) 'multiplayer'
+          & $python packages/plasma.networking/Tests/Scripts/multiplayer_smoke.py `
+            --server (Join-Path $engineBin "PlasmaServer$suffix") --player (Join-Path $engineBin "Player$suffix") `
+            --project $project --out $output 2>&1 | Tee-Object -FilePath (Join-Path (Resolve-Path logs) 'multiplayer-smoke.log')
+          $code = $LASTEXITCODE
+
+          "### Multiplayer smoke test on $platform" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          Get-Content (Join-Path (Resolve-Path logs) 'multiplayer-smoke.log') | Where-Object { $_ -match '^(ok|FAILED|Multiplayer)' } >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          if ($code -ne 0) { throw "The multiplayer smoke test failed ($code)" }
 
       - name: Upload logs
         if: ${{ always() }}
