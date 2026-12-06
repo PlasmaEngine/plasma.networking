@@ -24,7 +24,7 @@ using Analysis = plNetworkProfileAnalysis;
 namespace
 {
   constexpr float s_fListWidth = 180.0f;
-  constexpr float s_fToolbarHeight = 30.0f;
+  constexpr float s_fProfilerToolbarHeight = 30.0f;
   constexpr float s_fInstanceRowHeight = 34.0f;
   constexpr float s_fFindingRowHeight = 46.0f;
   constexpr float s_fSummaryHeight = 44.0f;
@@ -34,7 +34,7 @@ namespace
   constexpr float s_fOpenAreaHeight = 62.0f;
   constexpr float s_fSearchWidth = 320.0f;
   const plTime s_PullInterval = plTime::MakeFromSeconds(1.0);
-  const plTime s_TickInterval = plTime::MakeFromMilliseconds(250);
+  const plTime s_ProfilerTick = plTime::MakeFromMilliseconds(250);
 
   const plHashedString s_sDrawingEntry = plMakeHashedString("Profiler.Drawing");
 
@@ -594,7 +594,7 @@ plNetworkProfilerPanel::plNetworkProfilerPanel()
 
   SetTableColumns();
 
-  m_Timers.Start(s_TickInterval, [this]()
+  m_Timers.Start(s_ProfilerTick, [this]()
     { Tick(); },
     true);
 }
@@ -793,7 +793,7 @@ void plNetworkProfilerPanel::BuildDocument()
   // the toolbar: live, window, conditions, lag spike, disconnect, save
   {
     plUiPanel* toolbar = Panel(root);
-    Place(toolbar, x0, 0, fWidth, s_fToolbarHeight);
+    Place(toolbar, x0, 0, fWidth, s_fProfilerToolbarHeight);
     toolbar->m_Color = Surface();
     toolbar->m_bClipChildren = true;
 
@@ -847,19 +847,19 @@ void plNetworkProfilerPanel::BuildDocument()
     addButton("Save capture\xE2\x80\xA6", "Profiler.save", false, "Profiler.NoCapture", "Saves the capture shown as a .plNetCapture with its .json summary next to it.");
 
     plUiText* reply = Text(toolbar, "", "Profiler.Reply");
-    Place(reply, x + 8.0f, 0.0f, plMath::Max(0.0f, fWidth - x - 16.0f), s_fToolbarHeight);
+    Place(reply, x + 8.0f, 0.0f, plMath::Max(0.0f, fWidth - x - 16.0f), s_fProfilerToolbarHeight);
     reply->m_uiFontSize = FontSize - 2;
     reply->m_Color = Dim();
     reply->m_HAlign = plUiTextHAlign::Right;
     reply->m_Overflow = plUiTextOverflow::Ellipsis;
 
     plUiPanel* line = Panel(root);
-    Place(line, x0, s_fToolbarHeight, fWidth, 1.0f);
+    Place(line, x0, s_fProfilerToolbarHeight, fWidth, 1.0f);
     line->m_Color = Line();
   }
 
   // the drawing: summary, timeline, legend
-  const float fCanvasTop = s_fToolbarHeight + 1.0f;
+  const float fCanvasTop = s_fProfilerToolbarHeight + 1.0f;
   const float fTimelineHeight = plMath::Clamp((vSize.y - fCanvasTop) * 0.35f, 90.0f, 180.0f);
   const float fCanvasHeight = s_fSummaryHeight + fTimelineHeight + s_fLegendHeight;
   {
