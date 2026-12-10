@@ -2,7 +2,7 @@
 
 #include <EditorUi/Content.h>
 #include <EditorUi/Runtime.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/SharedPtr.h>
 #include <Foundation/Types/UniquePtr.h>
 #include <GameUiPlugin/Elements/UiDrawList.h>
@@ -160,7 +160,7 @@ private:
   double m_fBinsStart = 0.0;
 
   plSharedPtr<PullJob> m_pPull; ///< the capture being fetched
-  plTaskGroupID m_PullTask;     ///< the task of the last pull, waited for when the panel goes away
+  Plasma::JobHandle m_PullTask; ///< the job of the last pull, waited for when the panel goes away
   plTime m_LastPull;
   plString m_sPullError;
 
