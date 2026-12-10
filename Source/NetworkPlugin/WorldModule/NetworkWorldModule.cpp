@@ -76,7 +76,7 @@ namespace
   {
     const plGameObject* pOwner = pComponent->GetOwner();
     plStringBuilder path = BuildGameObjectPath(pOwner);
-    plUInt32 hash = plHashingUtils::xxHash32String(path);
+    plUInt32 hash = plHashingUtils::StableHash32String(path);
     hash = plHashingUtils::CombineHashValues32(hash, plHashingUtils::StringHash(pComponent->GetDynamicRTTI()->GetTypeName()));
 
     plUInt32 uiTypeIndex = 0;

@@ -792,7 +792,7 @@ plResult plPlayScenarioRunner::RunAdminCommand(plUInt16 uiPort, plStringView sTo
       {
         out_sLine.SetSubString_FromTo(sPending.GetData(), szEnd);
         out_sLine.Trim("\r");
-        sPending.Shrink(static_cast<plUInt32>(plStringUtils::GetCharacterCount(sPending.GetData(), szEnd + 1)), 0);
+        sPending.Shrink(static_cast<plUInt32>(plUnicodeUtils::CountUtf8Characters(sPending.GetData(), szEnd + 1)), 0);
         return true;
       }
 
