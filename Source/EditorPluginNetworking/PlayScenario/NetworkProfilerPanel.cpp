@@ -10,8 +10,7 @@
 #include <Foundation/IO/OSFile.h>
 #include <Foundation/Math/ColorScheme.h>
 #include <Foundation/Threading/AtomicInteger.h>
-#include <Foundation/Threading/DelegateTask.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/RefCounted.h>
 #include <Foundation/Utilities/ConversionUtils.h>
 #include <GameUiPlugin/Components/UiMessages.h>
@@ -620,9 +619,8 @@ plNetworkProfilerPanel::~plNetworkProfilerPanel()
 {
   m_Timers.StopAll();
 
-  // a pull still running is waited for, so that its task does not outlive the task system at shutdown
-  if (m_PullTask.IsValid())
-    plTaskSystem::WaitForGroup(m_PullTask);
+  // a pull still running is waited for, so that its job does not outlive the job system at shutdown
+  m_PullTask.Wait();
   m_pPull.Clear();
 
   if (IsReady())
@@ -1305,7 +1303,8 @@ void plNetworkProfilerPanel::StartPull()
   pJob->m_sFile = plStringBuilder(pRunner->GetStatusDirectory(), "/", instance.m_Launch.m_sInstanceName, ".live.plNetCapture");
   m_pPull = pJob;
 
-  plSharedPtr<plTask> pTask = PL_DEFAULT_NEW(plDelegateTask<void>, "NetworkProfilerPull", plTaskNesting::Never, [pJob]()
+  m_PullTask = Plasma::JobSystem::DispatchTracked(
+    [pJob]()
     {
       PullJob& job = *pJob.Borrow();
 
@@ -1321,9 +1320,8 @@ void plNetworkProfilerPanel::StartPull()
       }
 
       job.m_bDone.Set(true);
-    });
-
-  m_PullTask = plTaskSystem::StartSingleTask(pTask, plTaskPriority::LongRunning);
+    },
+    Plasma::JobLane::Background, Plasma::JobFlags::Leaf, "NetworkProfilerPull");
 }
 
 void plNetworkProfilerPanel::FinishPull()
