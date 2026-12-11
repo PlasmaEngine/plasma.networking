@@ -20,8 +20,7 @@ void plNetworkSerializer::BuildPropertyCache(const plRTTI* pRtti)
   properties.Clear();
 
   // Get all properties including inherited ones
-  plHybridArray<const plAbstractProperty*, 64> allProperties;
-  pRtti->GetAllProperties(allProperties);
+  const auto allProperties = pRtti->GetAllProperties();
 
   for (const plAbstractProperty* pProp : allProperties)
   {

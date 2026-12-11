@@ -28,8 +28,8 @@ Branding/                   icon and banner
 
 Both of this plugin's third-party dependencies stay in the engine:
 
-- **enet** — `Foundation` depends on `EnetModule`, so enet is compiled into `plFoundation.dll` and
-  its symbols are exported from there. An earlier attempt to vendor a copy here linked two of
+- **enet** — `TelemetryModule` depends on `EnetModule` and is linked into `plCore.dll`, so enet
+  symbols are exported from `plCore.dll`. An earlier attempt to vendor a copy here linked two of
   everything and failed with `LNK2005` on every `enet_*` symbol. The headers are reachable through
   the SDK's `Code/ThirdParty` root, so all this package adds is the feature define.
 - **Jolt** — a template default that stays in the engine. This package reads its headers out of the
