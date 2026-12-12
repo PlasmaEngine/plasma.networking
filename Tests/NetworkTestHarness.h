@@ -32,7 +32,7 @@
   } while (false)
 
 class plNetworkSecurityComponent;
-using plNetworkSecurityComponentManager = plComponentManager<plNetworkSecurityComponent, plBlockStorageType::Compact>;
+using plNetworkSecurityComponentManager = plComponentManager<plNetworkSecurityComponent>;
 
 /// \brief A replicated component with one serialized value and one RPC target, used by every endpoint in the tests.
 class plNetworkSecurityComponent : public plNetworkComponent
@@ -57,7 +57,7 @@ public:
 };
 
 class plNetworkReplicaTargetComponent;
-using plNetworkReplicaTargetComponentManager = plComponentManager<plNetworkReplicaTargetComponent, plBlockStorageType::Compact>;
+using plNetworkReplicaTargetComponentManager = plComponentManager<plNetworkReplicaTargetComponent>;
 
 /// \brief A plain gameplay component whose reflected members a plNetworkedPropertiesComponent replicates.
 class plNetworkReplicaTargetComponent : public plComponent
@@ -70,7 +70,7 @@ public:
 };
 
 class plNetworkRpcProbeComponent;
-using plNetworkRpcProbeComponentManager = plComponentManager<plNetworkRpcProbeComponent, plBlockStorageType::Compact>;
+using plNetworkRpcProbeComponentManager = plComponentManager<plNetworkRpcProbeComponent>;
 
 /// \brief One RPC per target. Each counts how often it ran on this peer and records the arguments in arrival order.
 class plNetworkRpcProbeComponent : public plNetworkComponent
@@ -103,7 +103,7 @@ private:
 };
 
 class plNetworkRpcTwinComponent;
-using plNetworkRpcTwinComponentManager = plComponentManager<plNetworkRpcTwinComponent, plBlockStorageType::Compact>;
+using plNetworkRpcTwinComponentManager = plComponentManager<plNetworkRpcTwinComponent>;
 
 /// \brief A second component type with an RPC named like one on plNetworkRpcProbeComponent.
 class plNetworkRpcTwinComponent : public plNetworkComponent
@@ -119,7 +119,7 @@ public:
 };
 
 class plNetworkCounterComponent;
-using plNetworkCounterComponentManager = plComponentManager<plNetworkCounterComponent, plBlockStorageType::Compact>;
+using plNetworkCounterComponentManager = plComponentManager<plNetworkCounterComponent>;
 
 /// \brief A server-authoritative value on the default channel and priority that counts every state message it applies.
 class plNetworkCounterComponent : public plNetworkComponent
