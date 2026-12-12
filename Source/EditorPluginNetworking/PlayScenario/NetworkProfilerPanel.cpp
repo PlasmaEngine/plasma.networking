@@ -14,6 +14,7 @@
 #include <Foundation/Types/RefCounted.h>
 #include <Foundation/Utilities/ConversionUtils.h>
 #include <GameUiPlugin/Components/UiMessages.h>
+#include <GameUiPlugin/Elements/UiDrawList.h>
 #include <GameUiPlugin/Elements/UiElements.h>
 #include <GuiFoundation/Dialogs/FileDialog.h>
 #include <GuiFoundation/EngineUi/ApplicationPanels.h>
@@ -1495,7 +1496,7 @@ void plNetworkProfilerPanel::Draw()
   DrawTimeline(plRectFloat(0, s_fSummaryHeight, fWidth, fTimelineHeight));
   DrawLegend(plRectFloat(0, s_fSummaryHeight + fTimelineHeight, fWidth, s_fLegendHeight));
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), s_sDrawingEntry);
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), s_sDrawingEntry, m_Writer);
   RequestRedraw();
 }
 
@@ -1797,7 +1798,7 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
         band.PushBack(b0);
         band.PushBack(a0);
       }
-      m_Writer.Triangles(band, WithAlpha(CategoryColor(c), 200));
+      m_Writer.Triangles(plUiPoints(band), WithAlpha(CategoryColor(c), 200));
 
       lower = upper;
     }
@@ -1806,7 +1807,7 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     totalLine.Reserve(xs.GetCount());
     for (plUInt32 p = 0; p < xs.GetCount(); ++p)
       totalLine.PushBack(plVec2(xs[p], toY(lower[p])));
-    m_Writer.Polyline(totalLine, Foreground(), 1.5f);
+    m_Writer.Polyline(plUiPoints(totalLine), Foreground(), 1.5f);
 
     // where the budget held updates back
     for (plUInt32 i = 0; i < uiBins; ++i)
@@ -1840,7 +1841,7 @@ void plNetworkProfilerPanel::DrawTimeline(const plRectFloat& area)
     auto flush = [&]()
     {
       if (line.GetCount() >= 2)
-        m_Writer.Polyline(line, rttColor, 1.5f);
+        m_Writer.Polyline(plUiPoints(line), rttColor, 1.5f);
       else if (line.GetCount() == 1)
         m_Writer.Circle(line[0], 2.0f, rttColor);
       line.Clear();

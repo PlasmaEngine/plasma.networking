@@ -112,7 +112,7 @@ private:
   /// The timeline's bin under a horizontal position in the drawing, or -1.
   plInt32 BinAt(float x) const;
 
-  /// rief A quarter second of the capture, for the timeline.
+  /// \brief A quarter second of the capture, for the timeline.
   struct ChartBin
   {
     plUInt32 m_Sent[plNetworkTrafficCategory::Count] = {};
