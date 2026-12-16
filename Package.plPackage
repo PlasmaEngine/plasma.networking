@@ -21,9 +21,9 @@ PackageInfo
 	// Must equal plSdkVersion::GetAbiTag() of the engine these binaries were built
 	// against. The build configuration is part of it - a Development and a Shipping
 	// build do not share a binary interface.
-	string %MinEngineVersion{"0.13.0"}
-	string %MaxEngineVersion{"0.13.0"}
-	string %AbiTag{"win64-msvc19-0.13.0-abi7-dev"}
+	string %MinEngineVersion{"0.14.0"}
+	string %MaxEngineVersion{"0.14.0"}
+	string %AbiTag{"win64-msvc19-0.14.0-abi20-dev"}
 
 	// ---- presentation ---------------------------------------------------------
 	string %DisplayName{"Networking"}
@@ -53,8 +53,8 @@ The Platform driver and platform lobbies ride on the engine's platform services 
 	// ---- components -----------------------------------------------------------
 	Component { string %Name{"manifest"} string %Platform{"any"} }
 	Component { string %Name{"runtime-win64"} string %Platform{"win64"} }
-	Component { string %Name{"runtime-linux64"} string %Platform{"linux64"} string %AbiTag{"linux64-clang18-0.13.0-abi7-dev"} }
-	Component { string %Name{"runtime-macos64"} string %Platform{"macos64"} string %AbiTag{"macosarm64-clang17-0.13.0-abi7-dev"} }
+	Component { string %Name{"runtime-linux64"} string %Platform{"linux64"} string %AbiTag{"linux64-clang18-0.14.0-abi20-dev"} }
+	Component { string %Name{"runtime-macos64"} string %Platform{"macos64"} string %AbiTag{"macosarm64-clang17-0.14.0-abi20-dev"} }
 	Component { string %Name{"runtime-android-arm64"} string %Platform{"android-arm64"} }
 	Component { string %Name{"editor-win64"} string %Platform{"win64"} }
 	// The editor plugin's icons, found under their ids (":/TypeIcons/plNetworkComponent.svg") in EditorIcons.
