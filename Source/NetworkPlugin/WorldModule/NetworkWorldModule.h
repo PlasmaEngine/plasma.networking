@@ -277,7 +277,9 @@ public:
   /// @brief Send a plMessage to all registered network components.
   /// Used internally by Session, LevelManager, and the WorldModule itself
   /// to notify game code via the standard PL_MESSAGE_HANDLER pattern.
-  void BroadcastToNetworkComponents(plMessage& ref_msg);
+  /// \brief Sends the message to every object with a network component, once per object. pPayload, when given, is
+  /// rewound to its current read position before each object gets the message.
+  void BroadcastToNetworkComponents(plMessage& ref_msg, plNetworkMessage* pPayload = nullptr);
 
 private:
   friend class plNetworkTestAccess;

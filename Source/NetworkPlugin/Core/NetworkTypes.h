@@ -122,6 +122,10 @@ public:
   /// \brief Server address to connect to.
   plString m_sServerAddress = "127.0.0.1";
 
+  /// \brief Server and host: bind to 127.0.0.1 only. Without it, a server whose address is empty or the default
+  /// 127.0.0.1 binds to every interface.
+  bool m_bLoopbackOnly = false;
+
   /// \brief Server port to connect to.
   plUInt16 m_uiServerPort = 7777;
 

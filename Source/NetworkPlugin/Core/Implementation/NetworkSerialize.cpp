@@ -88,6 +88,25 @@ void plNetworkSerializer::ClearCache()
 // Context-Aware Serialization (Bitmask Wire Format)
 //////////////////////////////////////////////////////////////////////////
 
+namespace
+{
+  /// Whether a property with this replication target goes to ctx's recipient. Recipient 0 is the server (an owner's
+  /// upload carries every property) or everyone at once.
+  bool IsTargetIncluded(plReplicateTarget::Enum target, const plNetworkSerializeContext& ctx)
+  {
+    if (ctx.m_uiRecipientClientID == 0)
+      return true;
+
+    if (target == plReplicateTarget::OwnerOnly)
+      return ctx.m_uiRecipientClientID == ctx.m_uiOwnerClientID;
+
+    if (target == plReplicateTarget::NonOwner)
+      return ctx.m_uiRecipientClientID != ctx.m_uiOwnerClientID;
+
+    return true;
+  }
+} // namespace
+
 plUInt32 plNetworkSerializer::SerializePropertiesWithContext(const plComponent* pComponent, plNetworkMessage& msg,
   const plNetworkSerializeContext& ctx, plDynamicArray<plVariant>* pLastSentValues)
 {
@@ -102,8 +121,8 @@ plUInt32 plNetworkSerializer::SerializePropertiesWithContext(const plComponent* 
     return 0;
   }
 
-  plUInt32 propCount = pProperties->GetCount();
-  PL_ASSERT_DEV(propCount <= 32, "Context-aware serialization supports at most 32 properties per component.");
+  PL_ASSERT_DEV(pProperties->GetCount() <= 32, "Context-aware serialization supports at most 32 properties per component.");
+  const plUInt32 propCount = plMath::Min<plUInt32>(pProperties->GetCount(), 32);
 
   // Initialize last-sent cache if needed
   if (pLastSentValues && pLastSentValues->GetCount() < propCount)
@@ -111,79 +130,99 @@ plUInt32 plNetworkSerializer::SerializePropertiesWithContext(const plComponent* 
     pLastSentValues->SetCount(propCount);
   }
 
-  // Build bitmask of properties to include
+  // Build bitmask of properties to include. A value that can't be read is left out of the mask, so the reader never
+  // expects a value that was not written.
+  plHybridArray<plVariant, 32> values;
+  values.SetCount(propCount);
   plUInt32 bitmask = 0;
 
   for (plUInt32 i = 0; i < propCount; ++i)
   {
     const plNetSerializePropertyInfo& propInfo = (*pProperties)[i];
-    plReplicateCondition::Enum condition = propInfo.m_pAttribute->GetReplicateCondition();
-    plReplicateTarget::Enum target = propInfo.m_pAttribute->GetReplicateTarget();
+    const plReplicateCondition::Enum condition = propInfo.m_pAttribute->GetReplicateCondition();
 
-    // Check condition
-    bool bInclude = true;
+    // InitialOnly: only during initial sync (late-joiner)
+    if (condition == plReplicateCondition::InitialOnly && !ctx.m_bIsInitialSync)
+      continue;
 
-    if (condition == plReplicateCondition::InitialOnly)
-    {
-      // Only include during initial sync (late-joiner)
-      bInclude = ctx.m_bIsInitialSync;
-    }
-    else if (condition == plReplicateCondition::OnChange && pLastSentValues)
-    {
-      // Compare current value with last-sent value
-      plVariant currentValue = plReflectionUtils::GetMemberPropertyValue(propInfo.m_pProperty, pComponent);
-      if ((*pLastSentValues)[i].IsValid() && (*pLastSentValues)[i] == currentValue)
-      {
-        bInclude = false; // Value hasn't changed
-      }
-    }
+    if (!IsTargetIncluded(propInfo.m_pAttribute->GetReplicateTarget(), ctx))
+      continue;
 
-    // Check target
-    if (bInclude && ctx.m_uiRecipientClientID != 0) // 0 means unspecified / all
-    {
-      if (target == plReplicateTarget::OwnerOnly)
-      {
-        bInclude = (ctx.m_uiRecipientClientID == ctx.m_uiOwnerClientID);
-      }
-      else if (target == plReplicateTarget::NonOwner)
-      {
-        bInclude = (ctx.m_uiRecipientClientID != ctx.m_uiOwnerClientID);
-      }
-    }
+    plVariant value = plReflectionUtils::GetMemberPropertyValue(propInfo.m_pProperty, pComponent);
+    if (!value.IsValid())
+      continue;
 
-    if (bInclude)
-    {
-      bitmask |= (1u << i);
-    }
+    // OnChange: skip a value that was sent before and hasn't changed
+    if (condition == plReplicateCondition::OnChange && pLastSentValues && !ctx.m_bIsInitialSync &&
+        (*pLastSentValues)[i].IsValid() && (*pLastSentValues)[i] == value)
+      continue;
+
+    values[i] = std::move(value);
+    bitmask |= (1u << i);
   }
 
-  // Write bitmask
   msg.WriteUInt32(bitmask);
 
-  // Write included property values
   plUInt32 serializedCount = 0;
   for (plUInt32 i = 0; i < propCount; ++i)
   {
     if (!(bitmask & (1u << i)))
       continue;
 
-    const plNetSerializePropertyInfo& propInfo = (*pProperties)[i];
-    plVariant value = plReflectionUtils::GetMemberPropertyValue(propInfo.m_pProperty, pComponent);
+    WriteVariantEncoded(msg, values[i], (*pProperties)[i].m_pAttribute->GetEncoding());
+    serializedCount++;
 
-    if (value.IsValid())
+    if (pLastSentValues)
     {
-      WriteVariantEncoded(msg, value, propInfo.m_pAttribute->GetEncoding());
-      serializedCount++;
-
-      // Update last-sent cache
-      if (pLastSentValues)
-      {
-        (*pLastSentValues)[i] = value;
-      }
+      (*pLastSentValues)[i] = values[i];
     }
   }
 
   return serializedCount;
+}
+
+void plNetworkSerializer::RelayPropertiesWithContext(const plRTTI* pRtti, plNetworkMessage& in_received, plNetworkMessage& out_msg,
+  const plNetworkSerializeContext& ctx)
+{
+  const plUInt32 uiReceivedMask = in_received.ReadUInt32();
+
+  const plDynamicArray<plNetSerializePropertyInfo>* pProperties = GetCachedProperties(pRtti);
+  if (!pProperties || in_received.HasReadError())
+  {
+    out_msg.WriteUInt32(0);
+    return;
+  }
+
+  const plUInt32 propCount = plMath::Min<plUInt32>(pProperties->GetCount(), 32);
+
+  plHybridArray<plVariant, 32> values;
+  values.SetCount(propCount);
+  plUInt32 uiRelayMask = 0;
+
+  for (plUInt32 i = 0; i < propCount; ++i)
+  {
+    if (!(uiReceivedMask & (1u << i)))
+      continue;
+
+    // Every value is read, also those that are not relayed, to reach the ones after it.
+    const plNetSerializePropertyInfo& propInfo = (*pProperties)[i];
+    plVariant value = ReadVariantEncoded(in_received, GetVariantTypeForProperty(propInfo.m_pProperty), propInfo.m_pAttribute->GetEncoding());
+    if (in_received.HasReadError() || !value.IsValid())
+      break;
+
+    if (!IsTargetIncluded(propInfo.m_pAttribute->GetReplicateTarget(), ctx))
+      continue;
+
+    values[i] = std::move(value);
+    uiRelayMask |= (1u << i);
+  }
+
+  out_msg.WriteUInt32(uiRelayMask);
+  for (plUInt32 i = 0; i < propCount; ++i)
+  {
+    if (uiRelayMask & (1u << i))
+      WriteVariantEncoded(out_msg, values[i], (*pProperties)[i].m_pAttribute->GetEncoding());
+  }
 }
 
 plUInt32 plNetworkSerializer::DeserializePropertiesWithContext(plComponent* pComponent, plNetworkMessage& msg)
@@ -215,6 +254,23 @@ plUInt32 plNetworkSerializer::DeserializePropertiesWithContext(plComponent* pCom
   }
 
   return deserializedCount;
+}
+
+bool plNetworkSerializer::HasFilteredProperties(const plRTTI* pRtti)
+{
+  const auto* pProperties = GetCachedProperties(pRtti);
+  if (!pProperties)
+    return false;
+
+  for (const plNetSerializePropertyInfo& info : *pProperties)
+  {
+    if (info.m_pAttribute->GetReplicateTarget() != plReplicateTarget::AllClients ||
+        info.m_pAttribute->GetReplicateCondition() != plReplicateCondition::Always)
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool plNetworkSerializer::HasPerRecipientProperties(const plRTTI* pRtti)

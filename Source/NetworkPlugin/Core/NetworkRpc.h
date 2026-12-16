@@ -147,6 +147,18 @@ public:
   bool CallRpc(plComponent* pComponent, plUInt32 uiNetID, plStringView sFunctionName, 
                plArrayPtr<plVariant> arguments, const plDynamicArray<plUInt32>& targetClients);
 
+  /// @brief Call an RPC that takes no arguments (what PL_CALL_RPC expands to without any)
+  bool CallRpc(plNetworkComponent* pComponent, plStringView sFunctionName)
+  {
+    return CallRpc(pComponent, sFunctionName, plArrayPtr<plVariant>());
+  }
+
+  /// @brief Call an RPC that takes no arguments on any component with an explicit net ID
+  bool CallRpc(plComponent* pComponent, plUInt32 uiNetID, plStringView sFunctionName)
+  {
+    return CallRpc(pComponent, uiNetID, sFunctionName, plArrayPtr<plVariant>());
+  }
+
   /// @brief Convenience template for calling RPCs with automatic variant conversion
   /// Note: Uses enable_if to avoid conflicting with explicit overloads
   template <typename... Args, 

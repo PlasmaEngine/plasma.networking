@@ -75,6 +75,15 @@ public:
   /// Used by the replication loop to decide if per-recipient serialization is needed
   static bool HasPerRecipientProperties(const plRTTI* pRtti);
 
+  /// @brief Check if a component type has any property with a replication condition or target. Such a type is
+  /// serialized in the bitmask format by plNetworkComponent's default serialization.
+  static bool HasFilteredProperties(const plRTTI* pRtti);
+
+  /// @brief Server side: rewrites a bitmask-format update an owner sent for another client, leaving out the
+  /// properties whose replication target excludes that client. in_received is positioned at the bitmask.
+  static void RelayPropertiesWithContext(const plRTTI* pRtti, plNetworkMessage& in_received, plNetworkMessage& out_msg,
+    const plNetworkSerializeContext& ctx);
+
   /// @brief Get all serializable properties for a component type (cached after first call)
   /// @param pRtti The RTTI of the component type
   /// @return Pointer to cached property list, or nullptr if type has no serializable properties
