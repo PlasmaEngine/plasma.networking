@@ -34,23 +34,17 @@ public:
   /// Override for custom deserialization logic
   virtual void NetworkDeserialize(plNetworkMessage& msg);
 
-  /// @brief Serialize for one recipient. Components with target-filtered state override this.
-  virtual void NetworkSerializeForClient(plNetworkMessage& msg, plUInt32 uiRecipientClientID, bool bInitialSync)
-  {
-    PL_IGNORE_UNUSED(uiRecipientClientID);
-    PL_IGNORE_UNUSED(bInitialSync);
-    NetworkSerialize(msg);
-  }
+  /// @brief Serialize for one recipient. The default calls NetworkSerialize, whose default honours the replication
+  /// conditions and targets of the properties (InitialOnly, OwnerOnly, NonOwner). Recipient 0 is the server.
+  virtual void NetworkSerializeForClient(plNetworkMessage& msg, plUInt32 uiRecipientClientID, bool bInitialSync);
 
-  virtual bool RequiresPerRecipientSerialization() const { return false; }
+  /// @brief Whether the state differs per recipient, so the server serializes it once for every client. The default
+  /// is true when a property has a replication target (PL_NET_PROPERTY_OWNER_ONLY and the like).
+  virtual bool RequiresPerRecipientSerialization() const;
 
   /// @brief Server side: writes what an owner sent (in_received, positioned at the payload) for another client. The
   /// default forwards it unchanged; a component whose state is filtered per recipient drops what that client must not get.
-  virtual void NetworkRelayForClient(plNetworkMessage& in_received, plNetworkMessage& out_msg, plUInt32 uiRecipientClientID)
-  {
-    PL_IGNORE_UNUSED(uiRecipientClientID);
-    out_msg.WriteBytes(in_received.m_pBuffer + in_received.m_uiPosition, in_received.GetRemainingBytes());
-  }
+  virtual void NetworkRelayForClient(plNetworkMessage& in_received, plNetworkMessage& out_msg, plUInt32 uiRecipientClientID);
 
   PL_NODISCARD PL_FORCE_INLINE bool NeedReplication() const { return m_bNeedReplication; }
   void MarkDirty() { m_bNeedReplication = true; }
@@ -83,4 +77,9 @@ private:
   plEnum<plNetworkChannelTypeEnum> m_ChannelType = plNetworkChannelTypeEnum::ReliableOrdered;
   bool m_bNeedReplication = false;
   plUInt32 m_uiNetID = 0;
+
+  // The recipient NetworkSerializeForClient serializes for, read by the default NetworkSerialize, which has no
+  // parameter for it. Recipient 0 (the server, or everyone) applies no target filter.
+  plUInt32 m_uiSerializeRecipientClientID = 0;
+  bool m_bSerializeInitialSync = false;
 };
