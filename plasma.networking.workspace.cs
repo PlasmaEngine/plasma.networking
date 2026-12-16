@@ -8,7 +8,12 @@ public class PlasmaNetworkingWorkspace : WorkspaceRules
     public PlasmaNetworkingWorkspace(BuildContext context) : base(context)
     {
         TargetNames.Add("NetworkPlugin");
-        TargetNames.Add("EditorPluginNetworking");
-        TargetNames.Add("NetworkTest");
+
+        // Android builds the runtime plugin only.
+        if (context.Platform != TargetPlatform.Android)
+        {
+            TargetNames.Add("EditorPluginNetworking");
+            TargetNames.Add("NetworkTest");
+        }
     }
 }

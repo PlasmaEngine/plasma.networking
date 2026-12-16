@@ -16,6 +16,9 @@ using PlasmaBuild.Core.Rules;
 
 public static class PlasmaPackageSdk
 {
+    /// \brief The lowest Android version a package runs on, the same as the engine's minSdkVersion.
+    public const int AndroidApiLevel = 29;
+
     private static string s_Root;
 
     /// \brief Absolute path of the engine SDK this package is built against.
@@ -56,13 +59,36 @@ public static class PlasmaPackageSdk
         return Path.Combine(Root, "Binaries", $"{context.Platform}_{context.Configuration}");
     }
 
+    /// \brief Whether the package builds with MSVC (import libraries, /FI) rather than clang (shared objects, -include).
+    public static bool UsesMsvcToolchain(BuildContext context)
+    {
+        return context.Platform == TargetPlatform.Windows;
+    }
+
     /// \brief Where this package's own binaries go.
     ///
     /// This layout is not arbitrary: it is what Package.sha256 records and what the publisher packs
     /// into the platform components, so a local build produces exactly the tree that gets published.
     public static string PackageBinaryDirectory(BuildContext context)
     {
-        return Path.Combine(context.ProjectRoot, "Bin", $"{context.Platform}_x64_{context.Configuration}");
+        return PackageBinaryDirectory(context, context.ProjectRoot);
+    }
+
+    /// \brief The Bin folder of the package checked out at packageRoot, for this build's platform and configuration.
+    public static string PackageBinaryDirectory(BuildContext context, string packageRoot)
+    {
+        return Path.Combine(packageRoot, "Bin", $"{context.Platform}_{ArchitectureName(context)}_{context.Configuration}");
+    }
+
+    /// \brief The architecture token of the Bin folder. Windows packages are x64 only; Android names the ABI it built.
+    public static string ArchitectureName(BuildContext context)
+    {
+        if (context.Platform != TargetPlatform.Android)
+        {
+            return "x64";
+        }
+
+        return context.Architecture == TargetArchitecture.X64 ? "x64" : "arm64";
     }
 
     /// \brief Include paths, defines and engine import libraries. Every package module needs this.
@@ -111,6 +137,11 @@ public static class PlasmaPackageSdk
 
         AddFeatureDefines(rules, context);
 
+        if (context.Platform == TargetPlatform.Android)
+        {
+            ConfigureAndroid(rules, context);
+        }
+
         AddImportLibrary(rules, context, "plFoundation");
         AddImportLibrary(rules, context, "plCore");
         AddImportLibrary(rules, context, "plTexture");
@@ -151,6 +182,34 @@ public static class PlasmaPackageSdk
         // checked in, so it only exists in an SDK that has actually been built.
         rules.PublicIncludePaths.Add(Path.Combine(Root, "Intermediate", "PlasmaBuild", "Generated", "Code", "Editor"));
         rules.PublicIncludePaths.Add(Path.Combine(Root, "Intermediate", "PlasmaBuild", "Generated", "Code", "Tools", "Libs"));
+    }
+
+    /// \brief The Android build of a runtime plugin: position-independent code for API level 29, linked against the
+    /// NDK's shared C++ runtime (libc++_shared.so), the one copy the engine libraries in the APK use as well.
+    private static void ConfigureAndroid(ModuleRules rules, BuildContext context)
+    {
+        rules.PrivateDefinitions.Add("ANDROID");
+        rules.AdditionalCompilerFlags.Add("-fPIC");
+
+        // The last --target wins, so this overrides the toolchain's default API level.
+        var targetTriple = $"--target={AndroidTargetTriple(context)}{AndroidApiLevel}";
+        rules.AdditionalCompilerFlags.Add(targetTriple);
+        rules.AdditionalLinkerFlags.Add(targetTriple);
+
+        rules.AdditionalLinkerFlags.Add("-nostdlib++");
+        rules.AdditionalLinkerFlags.Add("-lc++_shared");
+
+        // Every symbol must resolve against the SDK's engine libraries, so an SDK without Binaries/Android_<config> fails the link.
+        rules.AdditionalLinkerFlags.Add("-Wl,--no-undefined");
+
+        // Google Play requires native libraries whose segments are aligned for 16 KB memory pages.
+        rules.AdditionalLinkerFlags.Add("-Wl,-z,max-page-size=16384");
+        rules.AdditionalLinkerFlags.Add("-Wl,-z,common-page-size=16384");
+    }
+
+    private static string AndroidTargetTriple(BuildContext context)
+    {
+        return context.Architecture == TargetArchitecture.X64 ? "x86_64-linux-android" : "aarch64-linux-android";
     }
 
     /// \brief Include root and import library for the plasma.assets built-in.
@@ -209,10 +268,9 @@ public static class PlasmaPackageSdk
         rules.PublicDefinitions.Add("BUILDSYSTEM_ENABLE_JOLT_SUPPORT");
         rules.PublicDefinitions.Add("JPH_DEBUG_RENDERER");
 
-        var joltLibrary = Path.Combine(joltRoot, "Bin", $"{context.Platform}_x64_{context.Configuration}",
-            LibraryFileName(context, "plJoltPlugin"));
+        var joltLibrary = Path.Combine(PackageBinaryDirectory(context, joltRoot), LibraryFileName(context, "plJoltPlugin"));
 
-        if (context.Platform == TargetPlatform.Windows)
+        if (UsesMsvcToolchain(context))
         {
             rules.PublicLibraries.Add(joltLibrary);
         }
@@ -256,8 +314,10 @@ public static class PlasmaPackageSdk
         rules.SourceDirectory = sourceDirectory;
         rules.PCHUsage = PCHUsage.UseExplicitOrShared;
         rules.SharedPCHHeaderFile = pchHeaderFile;
+
+        // Force-includes the PCH: /FI for MSVC, -include for clang (the NDK rejects /FI).
         var pchHeaderPath = Path.Combine(context.ProjectRoot, sourceDirectory, pchHeaderFile);
-        rules.AdditionalCompilerFlags.Add(context.Platform == TargetPlatform.Windows ? $"/FI\"{pchHeaderPath}\"" : $"-include \"{pchHeaderPath}\"");
+        rules.AdditionalCompilerFlags.Add(UsesMsvcToolchain(context) ? $"/FI\"{pchHeaderPath}\"" : $"-include \"{pchHeaderPath}\"");
 
         rules.PublicIncludePaths.Add("..");
         rules.PrivateDefinitions.Add(buildDefinition);
@@ -314,7 +374,7 @@ public static class PlasmaPackageSdk
             rules.PublicIncludePaths.Add(sourceParent.FullName);
         }
 
-        if (context.Platform == TargetPlatform.Windows)
+        if (UsesMsvcToolchain(context))
         {
             rules.PrivateLibraries.Add(Path.Combine(PackageBinaryDirectory(context), outputName + ".lib"));
         }
@@ -334,16 +394,16 @@ public static class PlasmaPackageSdk
         var library = Path.Combine(SdkBinaryDirectory(context),
             LibraryFileName(context, outputName));
 
-        if (!File.Exists(library))
+        // An SDK that has not built a configuration has no import library for it. On Android a missing shared object
+        // fails the link instead, naming the library.
+        if (UsesMsvcToolchain(context))
         {
-            return;
+            if (File.Exists(library))
+            {
+                rules.PublicLibraries.Add(library);
+            }
         }
-
-        if (context.Platform == TargetPlatform.Windows)
-        {
-            rules.PublicLibraries.Add(library);
-        }
-        else
+        else if (context.Platform == TargetPlatform.Android || File.Exists(library))
         {
             AddSharedObject(rules, library);
         }
