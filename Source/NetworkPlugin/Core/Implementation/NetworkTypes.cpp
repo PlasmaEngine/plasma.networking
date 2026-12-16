@@ -40,6 +40,7 @@ PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkConfig, 1, plRTTIDefaultAllocator<plNet
   {
     PL_MEMBER_PROPERTY("ConnectionLimit", m_uiConnectionLimit)->AddAttributes(new plDefaultValueAttribute(32)),
     PL_MEMBER_PROPERTY("ServerAddress", m_sServerAddress)->AddAttributes(new plDefaultValueAttribute("127.0.0.1")),
+    PL_MEMBER_PROPERTY("LoopbackOnly", m_bLoopbackOnly)->AddAttributes(new plDefaultValueAttribute(false)),
     PL_MEMBER_PROPERTY("ServerPort", m_uiServerPort)->AddAttributes(new plDefaultValueAttribute(7777)),
     PL_MEMBER_PROPERTY("MessageSize", m_uiMessageSize)->AddAttributes(new plDefaultValueAttribute(1500)),
     PL_MEMBER_PROPERTY("MessagePoolSize", m_uiMessagePoolSize)->AddAttributes(new plDefaultValueAttribute(2048)),
@@ -74,7 +75,7 @@ PL_END_STATIC_REFLECTED_ENUM;
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkConnection, 1, plRTTIDefaultAllocator<plNetworkConnection>)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
-PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkStats, 1, plRTTIDefaultAllocator<plNetworkConnection>)
+PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkStats, 1, plRTTIDefaultAllocator<plNetworkStats>)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
 PL_BEGIN_STATIC_REFLECTED_ENUM(plNetworkMessageIDs, 1)

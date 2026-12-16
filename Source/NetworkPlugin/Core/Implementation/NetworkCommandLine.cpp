@@ -557,6 +557,7 @@ void plNetworkCommandLine::ApplyOptions(plNetworkConfig& inout_config)
     const bool bPublic = true;
 #endif
     inout_config.m_sServerAddress = bPublic ? "any" : "127.0.0.1";
+    inout_config.m_bLoopbackOnly = !bPublic;
 
     const plInt32 iMaxPlayers = opt_MaxPlayers.GetOptionValue(plCommandLineOption::LogMode::AlwaysIfSpecified);
     if (iMaxPlayers > 0)

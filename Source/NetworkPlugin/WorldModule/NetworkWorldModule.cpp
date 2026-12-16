@@ -922,12 +922,13 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
               msg.m_uiMessageID = id;
               msg.m_Sender = event.m_Sender;
               msg.m_pNetworkMessage = &event.m_Message;
-              BroadcastToNetworkComponents(msg);
+              BroadcastToNetworkComponents(msg, &event.m_Message);
               if (m_bStopRequested)
                 break;
 
               // Also forward to plNetworkObject instances so game code using
               // RegisterNetworkObject() can handle user-range messages via OnNetworkMessage()
+              event.m_Message.m_uiPosition = 1;
               HandleEngineMessage(id, event.m_Message, event.m_Sender);
             }
             else
@@ -1506,6 +1507,10 @@ bool plNetworkWorldModule::StartPeer()
   {
     config.m_uiConnectionLimit = 1;
   }
+  else if (config.m_bLoopbackOnly)
+  {
+    config.m_sServerAddress = "127.0.0.1";
+  }
   else if (config.m_sServerAddress.IsEmpty() || config.m_sServerAddress == "127.0.0.1")
   {
     // Server/Host should bind to all interfaces by default
@@ -1988,12 +1993,25 @@ void plNetworkWorldModule::HandleEngineMessage(plUInt8 messageId, plNetworkMessa
 // Message Broadcasting
 //////////////////////////////////////////////////////////////////////////
 
-void plNetworkWorldModule::BroadcastToNetworkComponents(plMessage& ref_msg)
+void plNetworkWorldModule::BroadcastToNetworkComponents(plMessage& ref_msg, plNetworkMessage* pPayload /*= nullptr*/)
 {
+  // Every receiver reads the payload from its start, not from where the previous handler stopped.
+  const plUInt32 uiPayloadStart = pPayload ? pPayload->m_uiPosition : 0;
+
+  // The message goes to each object once, however many network components it has, or its handlers run once per
+  // network component.
+  plHashSet<plGameObject*> visited;
+
   for (plNetworkComponent* pComponent : m_NetworkComponents)
   {
     if (pComponent && pComponent->GetOwner())
     {
+      if (visited.Insert(pComponent->GetOwner()))
+        continue;
+
+      if (pPayload)
+        pPayload->m_uiPosition = uiPayloadStart;
+
       pComponent->GetOwner()->SendMessage(ref_msg);
       if (m_bStopRequested)
         return;

@@ -113,6 +113,8 @@ PL_CREATE_SIMPLE_TEST(Network, CommandLineSessions)
     PL_TEST_INT(config.m_uiConnectionLimit, 8);
 #if PL_ENABLED(PL_COMPILE_FOR_DEVELOPMENT)
     PL_TEST_STRING(config.m_sServerAddress, "127.0.0.1");
+    // without the flag the world module would take the default 127.0.0.1 as "not set" and bind every interface
+    PL_TEST_BOOL(config.m_bLoopbackOnly);
 #endif
   }
 
@@ -125,6 +127,7 @@ PL_CREATE_SIMPLE_TEST(Network, CommandLineSessions)
     plNetworkCommandLine::ApplyOptions(config);
     PL_TEST_INT(config.m_uiServerPort, 7000);
     PL_TEST_STRING(config.m_sServerAddress, "any");
+    PL_TEST_BOOL(!config.m_bLoopbackOnly);
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Start a session from the command line")
