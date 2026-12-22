@@ -125,7 +125,7 @@ public:
 
   /// Publish the first 16 ranked findings from an already analysed window.
   /// Call once per chosen frame for one source. Rows represent rank, not entity identity.
-  bool PublishFindings() const;
+  bool PublishFindings(plUInt64 uiSource = 0) const;
 
   /// "Server" for a client's connection to its server, else "Connection <id>".
   static plString GetConnectionName(plUInt32 uiConnection);
@@ -156,4 +156,17 @@ public:
 private:
   void BuildTimeline(const plNetworkProfileCapture& capture);
   void BuildFindings(const plNetworkProfileCapture& capture);
+};
+
+/// Main-thread bridge for completed live pulls. Never owns a pre-existing profiling session.
+class PL_NETWORKPLUGIN_DLL plNetworkFindingPublisher
+{
+public:
+  bool Publish(const plNetworkProfileAnalysis& analysis);
+  void Reset();
+
+private:
+  plUInt64 m_uiSource = 0;
+  plUInt32 m_uiOwnedGeneration = 0;
+  bool m_bAttempted = false;
 };

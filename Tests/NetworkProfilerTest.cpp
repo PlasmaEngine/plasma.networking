@@ -131,6 +131,7 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 
   const plUInt32 uiMessages = port ? 960 : 32;
   const bool bFindings = bEntries && plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Findings", false);
+  plNetworkFindingPublisher publisher;
   for (plUInt32 i = 0; i < uiMessages; ++i)
   {
     {
@@ -157,7 +158,7 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
       plNetworkProfileAnalysis analysis;
       plNetworkProfiler::ReadCapture(client.m_pModule->GetPeer(), [&](const plNetworkProfileCapture& capture)
         { analysis.Analyze(capture); });
-      PL_TEST_BOOL(analysis.PublishFindings());
+      PL_TEST_BOOL(publisher.Publish(analysis));
     }
     if (port)
     {
@@ -166,6 +167,8 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
     plProfilingSystem::StartNewFrame();
   }
 
+  publisher.Reset();
+  PL_TEST_BOOL(plProfilingSystem::IsActive());
   const auto receivedAll = [&]()
   {
     plProfilingSystem::StartNewFrame();
@@ -547,6 +550,18 @@ PL_CREATE_SIMPLE_TEST(Network, FindingEvidence)
   analysis.m_Objects.PushBack(duplicate);
   PL_TEST_BOOL(analysis.PublishFindings());
   plProfilingSystem::StartNewFrame();
+
+  // Exercise the same opt-in listener lifecycle as the panel without loading an Editor.
+  if (plCommandLineUtils::GetGlobalInstance()->GetIntOption("-Profiler.FindingsPort", 0) != 0)
+  {
+    plProfilingSystem::StopSession();
+    plNetworkFindingPublisher publisher;
+    PL_TEST_BOOL(publisher.Publish(analysis));
+    PL_TEST_BOOL(plProfilingSystem::GetListenPort() != 0);
+    plProfilingSystem::StartNewFrame();
+    publisher.Reset();
+    PL_TEST_BOOL(!plProfilingSystem::IsActive());
+  }
 }
 
 PL_CREATE_SIMPLE_TEST(Network, ProfileAnalysis)

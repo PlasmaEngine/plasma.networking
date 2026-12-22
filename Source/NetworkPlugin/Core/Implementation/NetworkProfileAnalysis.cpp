@@ -3,6 +3,8 @@
 #include <Foundation/Containers/Map.h>
 #include <Foundation/Containers/Set.h>
 #include <Foundation/Profiling/FrameMetrics.h>
+#include <Foundation/Profiling/Profiling.h>
+#include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
 
 static plUInt64 RegisterRankedFindings()
@@ -15,9 +17,9 @@ static plUInt64 RegisterRankedFindings()
   static const plFrameMetrics::Column columns[] = {
     {"Info 1 Warn 2 Problem 3", Unit::Count, View::Heatmap},
     {"plasma.networking.evidence", Unit::Count, View::RowLink},
-    {"Range start", Unit::Milliseconds, View::Chart},
+    {"Range start", Unit::Milliseconds, View::Interval},
     {"Duration", Unit::Milliseconds, View::Chart}};
-  return plFrameMetrics::Register("plasma.networking.findings", 2, "Ranked findings", "Rank", rows, columns, false);
+  return plFrameMetrics::Register("plasma.networking.findings", 3, "Ranked findings", "Rank", rows, columns, false);
 }
 
 namespace
@@ -42,6 +44,7 @@ namespace
   {
     Analysis::Table m_Table = Analysis::Table::None;
     plString m_Key;
+    plUInt64 m_uiSource = 0;
   };
 
   // Bound the lookup cost independently of the size of the original analysis.
@@ -116,7 +119,64 @@ namespace
   }
 } // namespace
 
-bool plNetworkProfileAnalysis::PublishFindings() const
+bool plNetworkFindingPublisher::Publish(const plNetworkProfileAnalysis& analysis)
+{
+  const auto* options = plCommandLineUtils::GetGlobalInstance();
+  if (!options->GetBoolOption("-Profiler.Findings", false))
+  {
+    return false;
+  }
+
+  // Editor and game sessions are in separate processes. Only an explicit port
+  // may start a listener here. Do not retry a failed bind on every panel tick.
+  if (!plProfilingSystem::IsActive() && !m_bAttempted)
+  {
+    m_bAttempted = true;
+    const auto port = options->GetIntOption("-Profiler.FindingsPort", 0);
+    if (port < 1024 || port > 65526)
+    {
+      return false;
+    }
+
+    plProfilingSystem::SessionDesc desc;
+    desc.m_sAppName = "Network analysis";
+    desc.m_uiListenPort = static_cast<plUInt16>(port);
+    if (plProfilingSystem::StartSession(desc).Failed())
+    {
+      return false;
+    }
+    m_uiOwnedGeneration = plFrameMetrics::Generation();
+    if (!m_uiOwnedGeneration)
+    {
+      plProfilingSystem::StopSession();
+      return false;
+    }
+  }
+
+  if (!plFrameMetrics::Generation())
+  {
+    return false;
+  }
+  if (!m_uiSource)
+  {
+    static plUInt64 uiNextSource = 0;
+    m_uiSource = ++uiNextSource;
+  }
+  return analysis.PublishFindings(m_uiSource);
+}
+
+void plNetworkFindingPublisher::Reset()
+{
+  if (m_uiOwnedGeneration && m_uiOwnedGeneration == plFrameMetrics::Generation())
+  {
+    plProfilingSystem::StopSession();
+  }
+  m_uiOwnedGeneration = 0;
+  m_uiSource = 0;
+  m_bAttempted = false;
+}
+
+bool plNetworkProfileAnalysis::PublishFindings(plUInt64 uiSource) const
 {
   static thread_local plFrameMetricBinding binding;
   const auto handle = binding.Resolve(RegisterRankedFindings);
@@ -147,7 +207,8 @@ bool plNetworkProfileAnalysis::PublishFindings() const
     if (target && finding.m_sRowKey.GetElementCount() <= 128)
     {
       plUInt32 index = 0;
-      while (index < used && (subjects[index].m_Table != finding.m_Table || subjects[index].m_Key != finding.m_sRowKey))
+      while (index < used && (subjects[index].m_uiSource != uiSource || subjects[index].m_Table != finding.m_Table ||
+                               subjects[index].m_Key != finding.m_sRowKey))
       {
         ++index;
       }
@@ -155,7 +216,7 @@ bool plNetworkProfileAnalysis::PublishFindings() const
       {
         if (index == used)
         {
-          subjects[used++] = {finding.m_Table, finding.m_sRowKey};
+          subjects[used++] = {finding.m_Table, finding.m_sRowKey, uiSource};
         }
         values[4 * i + 1] = static_cast<float>(index + 1);
       }
