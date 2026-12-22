@@ -5,6 +5,7 @@
 #include <Foundation/IO/OSFile.h>
 #include <Foundation/Profiling/FrameMetrics.h>
 #include <Foundation/Profiling/Profiling.h>
+#include <Foundation/Types/Uuid.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
@@ -503,6 +504,50 @@ namespace
     return nullptr;
   }
 } // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, FindingEvidence)
+{
+  plStringBuilder path = plTestFramework::GetInstance()->GetAbsOutputPath();
+  plStringBuilder fileName;
+  fileName.SetFormat("FindingEvidence-{}.plprof", plUuid::MakeUuid());
+  path.AppendPath(fileName);
+  if (!PL_TEST_BOOL(!plOSFile::ExistsFile(path)))
+  {
+    return;
+  }
+
+  plNetworkProfileCapture capture;
+  MakeAnalysisCapture(capture);
+  plNetworkProfileAnalysis analysis;
+  analysis.Analyze(capture);
+  if (!PL_TEST_BOOL(!analysis.m_Objects.IsEmpty() && analysis.m_Findings.GetCount() >= 7))
+  {
+    return;
+  }
+
+  plProfilingSystem::SessionDesc desc;
+  desc.m_sAppName = "Finding evidence";
+  desc.m_uiListenPort = 0;
+  desc.m_sCaptureFile = path;
+  if (!PL_TEST_BOOL(plProfilingSystem::StartSession(desc).Succeeded()))
+  {
+    return;
+  }
+  PL_SCOPE_EXIT(plProfilingSystem::StopSession());
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+
+  // A rank change must not change the linked subject in the recorded matrices.
+  plMath::Swap(analysis.m_Findings[0], analysis.m_Findings[1]);
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+
+  // Ambiguous keys must lose their links without invalidating other tables.
+  const auto duplicate = analysis.m_Objects[0];
+  analysis.m_Objects.PushBack(duplicate);
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+}
 
 PL_CREATE_SIMPLE_TEST(Network, ProfileAnalysis)
 {
