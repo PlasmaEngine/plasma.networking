@@ -129,6 +129,7 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
   }
 
   const plUInt32 uiMessages = port ? 960 : 32;
+  const bool bFindings = bEntries && plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Findings", false);
   for (plUInt32 i = 0; i < uiMessages; ++i)
   {
     {
@@ -148,6 +149,15 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 
     client.Pump();
     host.Pump();
+    if (bFindings && i % 10 == 9)
+    {
+      // This fixture has a bounded 960-message session. Production callers should
+      // reuse completed analyses, never rebuild a long history under the recorder lock.
+      plNetworkProfileAnalysis analysis;
+      plNetworkProfiler::ReadCapture(client.m_pModule->GetPeer(), [&](const plNetworkProfileCapture& capture)
+        { analysis.Analyze(capture); });
+      PL_TEST_BOOL(analysis.PublishFindings());
+    }
     if (port)
     {
       plThreadUtils::Sleep(plTime::MakeFromMilliseconds(20));

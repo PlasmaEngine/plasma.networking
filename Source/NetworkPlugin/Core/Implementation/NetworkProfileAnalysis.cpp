@@ -2,7 +2,50 @@
 
 #include <Foundation/Containers/Map.h>
 #include <Foundation/Containers/Set.h>
+#include <Foundation/Profiling/FrameMetrics.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
+
+static plUInt64 RegisterRankedFindings()
+{
+  using Unit = plFrameMetrics::Unit;
+  using View = plFrameMetrics::View;
+  static const char* const rows[] = {
+    "01", "02", "03", "04", "05", "06", "07", "08",
+    "09", "10", "11", "12", "13", "14", "15", "16"};
+  static const plFrameMetrics::Column columns[] = {
+    {"Info 1 Warn 2 Problem 3", Unit::Count, View::Heatmap},
+    {"Table code", Unit::Count, View::Chart},
+    {"Range start", Unit::Milliseconds, View::Chart},
+    {"Duration", Unit::Milliseconds, View::Chart}};
+  return plFrameMetrics::Register("plasma.networking.findings", 1, "Ranked findings", "Rank", rows, columns, false);
+}
+
+bool plNetworkProfileAnalysis::PublishFindings() const
+{
+  static thread_local plFrameMetricBinding binding;
+  const auto handle = binding.Resolve(RegisterRankedFindings);
+  if (!handle)
+  {
+    return false;
+  }
+
+  // Never forward titles, details or row keys. A zero duration means no time link.
+  float values[16 * 4] = {};
+  const auto count = plMath::Min<plUInt32>(16, m_Findings.GetCount());
+  for (plUInt32 i = 0; i < count; ++i)
+  {
+    const auto& finding = m_Findings[i];
+    values[4 * i] = static_cast<float>(3 - finding.m_Severity);
+    values[4 * i + 1] = static_cast<float>(finding.m_Table);
+    if (finding.m_fFrom >= 0 && finding.m_fTo > finding.m_fFrom)
+    {
+      values[4 * i + 2] = static_cast<float>(finding.m_fFrom * 1000.0);
+      values[4 * i + 3] = static_cast<float>((finding.m_fTo - finding.m_fFrom) * 1000.0);
+    }
+  }
+
+  return plFrameMetrics::Snapshot(handle, values);
+}
 
 namespace
 {

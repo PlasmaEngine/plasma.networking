@@ -123,6 +123,10 @@ public:
   /// always covers the whole capture.
   void Analyze(const plNetworkProfileCapture& capture, double fFrom = 0.0, double fTo = 0.0);
 
+  /// Publish the first 16 ranked findings from an already analysed window.
+  /// Call once per chosen frame for one source. Rows represent rank, not entity identity.
+  bool PublishFindings() const;
+
   /// "Server" for a client's connection to its server, else "Connection <id>".
   static plString GetConnectionName(plUInt32 uiConnection);
 
