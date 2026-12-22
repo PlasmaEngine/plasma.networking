@@ -2,7 +2,238 @@
 
 #include <Foundation/Containers/Map.h>
 #include <Foundation/Containers/Set.h>
+#include <Foundation/Profiling/FrameMetrics.h>
+#include <Foundation/Profiling/Profiling.h>
+#include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
+
+static plUInt64 RegisterRankedFindings()
+{
+  using Unit = plFrameMetrics::Unit;
+  using View = plFrameMetrics::View;
+  static const char* const rows[] = {
+    "01", "02", "03", "04", "05", "06", "07", "08",
+    "09", "10", "11", "12", "13", "14", "15", "16"};
+  static const plFrameMetrics::Column columns[] = {
+    {"Info 1 Warn 2 Problem 3", Unit::Count, View::Heatmap},
+    {"plasma.networking.evidence", Unit::Count, View::RowLink},
+    {"Range start", Unit::Milliseconds, View::Interval},
+    {"Duration", Unit::Milliseconds, View::Chart}};
+  return plFrameMetrics::Register("plasma.networking.findings", 3, "Ranked findings", "Rank", rows, columns, false);
+}
+
+namespace
+{
+  using Analysis = plNetworkProfileAnalysis;
+
+  static plUInt64 RegisterEvidence()
+  {
+    using Unit = plFrameMetrics::Unit;
+    using View = plFrameMetrics::View;
+    static const char* const rows[] = {
+      "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"};
+    static const plFrameMetrics::Column columns[] = {
+      {"Table code", Unit::Count, View::Heatmap},
+      {"Sent bytes per second", Unit::Bytes, View::Chart},
+      {"Received bytes per second", Unit::Bytes, View::Chart},
+      {"Messages per second", Unit::Count, View::Chart}};
+    return plFrameMetrics::Register("plasma.networking.evidence", 1, "Finding evidence", "Subject", rows, columns, false);
+  }
+
+  struct EvidenceKey
+  {
+    Analysis::Table m_Table = Analysis::Table::None;
+    plString m_Key;
+    plUInt64 m_uiSource = 0;
+  };
+
+  // Bound the lookup cost independently of the size of the original analysis.
+  // Keys stay on this thread. A missing or ambiguous lookup cannot jump to another subject.
+  static bool ResolveEvidence(const Analysis& analysis, const Analysis::Finding& finding, float* out_values)
+  {
+    using Table = Analysis::Table;
+    const auto store = [&](double sent, double received, double messages)
+    {
+      out_values[0] = static_cast<float>(finding.m_Table);
+      out_values[1] = static_cast<float>(sent);
+      out_values[2] = static_cast<float>(received);
+      out_values[3] = static_cast<float>(messages);
+    };
+    if (finding.m_Table == Table::Categories && finding.m_sRowKey.IsEmpty())
+    {
+      const auto& summary = analysis.m_Summary;
+      store(summary.m_fSentPerSecond, summary.m_fReceivedPerSecond, summary.m_fMessagesPerSecond);
+      return true;
+    }
+    if (finding.m_Table == Table::Connections)
+    {
+      for (plUInt32 i = 0; i < analysis.m_Connections.GetCount() && i < 64; ++i)
+      {
+        const auto& connection = analysis.m_Connections[i];
+        if (connection.GetName() == finding.m_sRowKey)
+        {
+          store(connection.m_fSentPerSecond, connection.m_fReceivedPerSecond, connection.m_fMessagesSentPerSecond);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    const plDynamicArray<Analysis::Row>* rows = nullptr;
+    switch (finding.m_Table)
+    {
+      case Table::Objects:
+        rows = &analysis.m_Objects;
+        break;
+      case Table::Components:
+        rows = &analysis.m_Components;
+        break;
+      case Table::Rpcs:
+        rows = &analysis.m_Rpcs;
+        break;
+      default:
+        return false;
+    }
+    if (rows->GetCount() > 64)
+    {
+      return false;
+    }
+    const Analysis::Row* match = nullptr;
+    for (const auto& row : *rows)
+    {
+      if (row.m_sName.GetElementCount() <= 128 && row.m_sObject.GetElementCount() <= 128 && row.GetKey() == finding.m_sRowKey)
+      {
+        if (match)
+        {
+          return false;
+        }
+        match = &row;
+      }
+    }
+    if (!match)
+    {
+      return false;
+    }
+    store(match->m_fSentPerSecond, match->m_fReceivedPerSecond, match->m_fMessagesPerSecond);
+    return true;
+  }
+} // namespace
+
+bool plNetworkFindingPublisher::Publish(const plNetworkProfileAnalysis& analysis)
+{
+  const auto* options = plCommandLineUtils::GetGlobalInstance();
+  if (!options->GetBoolOption("-Profiler.Findings", false))
+  {
+    return false;
+  }
+
+  // Editor and game sessions are in separate processes. Only an explicit port
+  // may start a listener here. Do not retry a failed bind on every panel tick.
+  if (!plProfilingSystem::IsActive() && !m_bAttempted)
+  {
+    m_bAttempted = true;
+    const auto port = options->GetIntOption("-Profiler.FindingsPort", 0);
+    if (port < 1024 || port > 65526)
+    {
+      return false;
+    }
+
+    plProfilingSystem::SessionDesc desc;
+    desc.m_sAppName = "Network analysis";
+    desc.m_uiListenPort = static_cast<plUInt16>(port);
+    if (plProfilingSystem::StartSession(desc).Failed())
+    {
+      return false;
+    }
+    m_uiOwnedGeneration = plFrameMetrics::Generation();
+    if (!m_uiOwnedGeneration)
+    {
+      plProfilingSystem::StopSession();
+      return false;
+    }
+  }
+
+  if (!plFrameMetrics::Generation())
+  {
+    return false;
+  }
+  if (!m_uiSource)
+  {
+    static plUInt64 uiNextSource = 0;
+    m_uiSource = ++uiNextSource;
+  }
+  return analysis.PublishFindings(m_uiSource);
+}
+
+void plNetworkFindingPublisher::Reset()
+{
+  if (m_uiOwnedGeneration && m_uiOwnedGeneration == plFrameMetrics::Generation())
+  {
+    plProfilingSystem::StopSession();
+  }
+  m_uiOwnedGeneration = 0;
+  m_uiSource = 0;
+  m_bAttempted = false;
+}
+
+bool plNetworkProfileAnalysis::PublishFindings(plUInt64 uiSource) const
+{
+  static thread_local plFrameMetricBinding binding;
+  const auto handle = binding.Resolve(RegisterRankedFindings);
+  if (!handle)
+  {
+    return false;
+  }
+
+  static thread_local plFrameMetricBinding evidenceBinding;
+  static thread_local EvidenceKey subjects[16];
+  static thread_local plUInt64 previous = 0;
+  static thread_local plUInt32 used = 0;
+  const auto target = evidenceBinding.Resolve(RegisterEvidence);
+  if (target != previous)
+  {
+    previous = target;
+    used = 0;
+  }
+
+  // Never forward titles, details or row keys. A zero duration means no time link.
+  float values[16 * 4] = {};
+  float evidence[16 * 4] = {};
+  const auto count = plMath::Min<plUInt32>(16, m_Findings.GetCount());
+  for (plUInt32 i = 0; i < count; ++i)
+  {
+    const auto& finding = m_Findings[i];
+    values[4 * i] = static_cast<float>(3 - finding.m_Severity);
+    if (target && finding.m_sRowKey.GetElementCount() <= 128)
+    {
+      plUInt32 index = 0;
+      while (index < used && (subjects[index].m_uiSource != uiSource || subjects[index].m_Table != finding.m_Table ||
+                               subjects[index].m_Key != finding.m_sRowKey))
+      {
+        ++index;
+      }
+      if (index < PL_ARRAY_SIZE(subjects) && ResolveEvidence(*this, finding, evidence + 4 * index))
+      {
+        if (index == used)
+        {
+          subjects[used++] = {finding.m_Table, finding.m_sRowKey, uiSource};
+        }
+        values[4 * i + 1] = static_cast<float>(index + 1);
+      }
+    }
+    if (finding.m_fFrom >= 0 && finding.m_fTo > finding.m_fFrom)
+    {
+      values[4 * i + 2] = static_cast<float>(finding.m_fFrom * 1000.0);
+      values[4 * i + 3] = static_cast<float>((finding.m_fTo - finding.m_fFrom) * 1000.0);
+    }
+  }
+
+  if (target && !plFrameMetrics::Snapshot(target, evidence))
+  {
+    return false;
+  }
+  return plFrameMetrics::Snapshot(handle, values);
+}
 
 namespace
 {

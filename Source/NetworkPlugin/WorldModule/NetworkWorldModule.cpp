@@ -5,6 +5,7 @@
 #include <Core/World/World.h>
 #include <Foundation/Algorithm/HashingUtils.h>
 #include <Foundation/Configuration/CVar.h>
+#include <Foundation/Profiling/FrameMetrics.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <Foundation/Types/ScopeExit.h>
 #include <NetworkPlugin/Components/NetworkComponent.h>
@@ -495,6 +496,15 @@ void plNetworkWorldModule::RemoveNetworkObject(plNetworkObject* pNetObject)
 
 void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
 {
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+  static const bool bTraffic = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Traffic", false);
+  if (bTraffic && m_pPeer)
+  {
+    static thread_local plFrameMetricBinding traffic;
+    traffic.Resolve(plNetworkProfiler::RegisterTrafficTab);
+  }
+#endif
+
   // Callbacks may stop the session. Keep the peer, clients and pooled event storage alive
   // until the current dispatch unwinds; never process the next event after that request.
   m_bUpdating = true;

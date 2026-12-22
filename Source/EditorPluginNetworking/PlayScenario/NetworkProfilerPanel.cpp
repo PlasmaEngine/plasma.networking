@@ -619,6 +619,7 @@ plNetworkProfilerPanel::plNetworkProfilerPanel()
 plNetworkProfilerPanel::~plNetworkProfilerPanel()
 {
   m_Timers.StopAll();
+  m_FindingPublisher.Reset();
 
   // a pull still running is waited for, so that its job does not outlive the job system at shutdown
   m_PullTask.Wait();
@@ -1214,6 +1215,7 @@ void plNetworkProfilerPanel::SelectInstance(plUInt32 uiInstance)
   plPlayScenarioRunner* pRunner = plPlayScenarioRunner::GetSingleton();
   const auto& instances = pRunner->GetInstances();
 
+  m_FindingPublisher.Reset();
   m_Source = Source::Instance;
   m_uiSelected = uiInstance;
   m_SelectedLaunched = uiInstance < instances.GetCount() ? instances[uiInstance].m_Launched : plTime::MakeZero();
@@ -1241,6 +1243,7 @@ void plNetworkProfilerPanel::UpdateSource()
   {
     if (m_Source == Source::Instance)
     {
+      m_FindingPublisher.Reset();
       m_Source = Source::None;
       m_Capture.Clear();
       m_sFile.Clear();
@@ -1348,6 +1351,10 @@ void plNetworkProfilerPanel::FinishPull()
   m_sPullError.Clear();
   m_Capture = std::move(pJob->m_Capture);
   Analyze();
+
+  // Only the accepted live response is a new observation. Scrubbing and
+  // loading a local file also call Analyze but must never publish its contents.
+  m_FindingPublisher.Publish(m_Analysis);
 }
 
 void plNetworkProfilerPanel::LoadFile(plStringView sFile)
@@ -1363,6 +1370,7 @@ void plNetworkProfilerPanel::LoadFile(plStringView sFile)
     return;
   }
 
+  m_FindingPublisher.Reset();
   m_sFile = sFile;
   m_Capture = std::move(capture);
   m_bHasSelection = false;

@@ -3,6 +3,9 @@
 #include <Foundation/IO/FileSystem/FileReader.h>
 #include <Foundation/IO/FileSystem/FileWriter.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/Profiling/FrameMetrics.h>
+#include <Foundation/Profiling/Profiling.h>
+#include <Foundation/Types/Uuid.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
@@ -48,6 +51,139 @@ namespace
     return sample;
   }
 } // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
+{
+  const bool bEntries = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Entries", false);
+  const bool bPrevious = plNetworkProfiler::IsEnabled();
+  if (bEntries)
+  {
+    plNetworkProfiler::SetEnabled(true);
+  }
+  PL_SCOPE_EXIT(
+    if (bEntries)
+    {
+      plNetworkProfiler::SetEnabled(bPrevious);
+    });
+
+  // The two worlds use the real ENet driver on an ephemeral loopback port.
+  AdmissionObserver observer;
+  NetworkEndpoint host;
+  NetworkEndpoint client;
+  observer.m_pModule = host.m_pModule;
+  host.m_pModule->RegisterNetworkObject(&observer);
+  if (!PL_TEST_BOOL(host.StartAs(NetworkEndpoint::Role::Server, 0, true)))
+  {
+    return;
+  }
+
+  const auto* pHost = plNetworkTestAccess::Host(host.m_pModule->GetPeer());
+  // ENet stores IPv4 addresses as IPv6-mapped values on this platform.
+  ENetAddress loopback = {};
+  if (!PL_TEST_BOOL(enet_address_set_host(&loopback, "127.0.0.1") == 0) ||
+      !PL_TEST_BOOL(pHost && plMemoryUtils::Compare(&pHost->address.host, &loopback.host, 1) == 0))
+  {
+    return;
+  }
+
+  if (!PL_TEST_BOOL(client.Start(false, pHost->address.port)) ||
+      !PL_TEST_BOOL(PumpUntil(host, &client, nullptr, [&]
+        { return client.m_pModule->IsConnected(); })))
+  {
+    return;
+  }
+
+  plStringBuilder path = plTestFramework::GetInstance()->GetAbsOutputPath();
+  plStringBuilder fileName;
+  fileName.SetFormat("TrafficTab-{0}.plprof", pHost->address.port);
+  path.AppendPath(fileName);
+  if (!PL_TEST_BOOL(!plOSFile::ExistsFile(path)))
+  {
+    return;
+  }
+
+  plProfilingSystem::SessionDesc desc;
+  desc.m_sAppName = "Traffic loopback";
+  const auto port = plCommandLineUtils::GetGlobalInstance()->GetIntOption("-TrafficTabPort", 0);
+  if (!PL_TEST_BOOL(port == 0 || (port >= 24000 && port < 44000)))
+  {
+    return;
+  }
+  desc.m_uiListenPort = static_cast<plUInt16>(port);
+  desc.m_sCaptureFile = path;
+  if (!PL_TEST_BOOL(plProfilingSystem::StartSession(desc).Succeeded()))
+  {
+    return;
+  }
+  PL_SCOPE_EXIT(plProfilingSystem::StopSession());
+
+  // In the live test only world updates may register the group before traffic.
+  // A broken automatic binding must cause the external totals check to fail.
+  if (bEntries || plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Traffic", false))
+  {
+    host.Pump();
+    client.Pump();
+  }
+  else if (!PL_TEST_BOOL(plNetworkProfiler::RegisterTrafficTab() != 0))
+  {
+    return;
+  }
+
+  const plUInt32 uiMessages = port ? 960 : 32;
+  const bool bFindings = bEntries && plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Findings", false);
+  plNetworkFindingPublisher publisher;
+  for (plUInt32 i = 0; i < uiMessages; ++i)
+  {
+    {
+      PL_LOCK(client.m_World.GetWriteMarker());
+      auto* pPeer = client.m_pModule->GetPeer();
+      if (!PL_TEST_BOOL(pPeer != nullptr))
+      {
+        return;
+      }
+
+      auto message = pPeer->BeginSendMessage();
+      message.WriteUInt8(plNetworkMessageIDs::UserMessageStart);
+      message.WriteUInt32(i);
+      message.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
+      PL_TEST_BOOL(pPeer->SendToServer(message).Succeeded());
+    }
+
+    client.Pump();
+    host.Pump();
+    if (bFindings && i % 10 == 9)
+    {
+      // This fixture has a bounded 960-message session. Production callers should
+      // reuse completed analyses, never rebuild a long history under the recorder lock.
+      plNetworkProfileAnalysis analysis;
+      plNetworkProfiler::ReadCapture(client.m_pModule->GetPeer(), [&](const plNetworkProfileCapture& capture)
+        { analysis.Analyze(capture); });
+      PL_TEST_BOOL(publisher.Publish(analysis));
+    }
+    if (port)
+    {
+      plThreadUtils::Sleep(plTime::MakeFromMilliseconds(20));
+    }
+    plProfilingSystem::StartNewFrame();
+  }
+
+  publisher.Reset();
+  PL_TEST_BOOL(plProfilingSystem::IsActive());
+  const auto receivedAll = [&]()
+  {
+    plProfilingSystem::StartNewFrame();
+    return observer.m_uiMessages == uiMessages;
+  };
+  PL_TEST_BOOL(PumpUntil(host, &client, nullptr, receivedAll));
+  PL_TEST_INT(observer.m_uiMessages, uiMessages);
+  if (!bEntries)
+  {
+    const auto handle = plNetworkProfiler::RegisterTrafficTab();
+    PL_TEST_BOOL(handle != 0);
+    PL_TEST_INT(plFrameMetrics::LostWindows(handle), 0);
+  }
+  PL_TEST_INT(plFrameMetrics::LiveDrops(), 0);
+}
 
 PL_CREATE_SIMPLE_TEST(Network, Profiler)
 {
@@ -371,6 +507,62 @@ namespace
     return nullptr;
   }
 } // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, FindingEvidence)
+{
+  plStringBuilder path = plTestFramework::GetInstance()->GetAbsOutputPath();
+  plStringBuilder fileName;
+  fileName.SetFormat("FindingEvidence-{}.plprof", plUuid::MakeUuid());
+  path.AppendPath(fileName);
+  if (!PL_TEST_BOOL(!plOSFile::ExistsFile(path)))
+  {
+    return;
+  }
+
+  plNetworkProfileCapture capture;
+  MakeAnalysisCapture(capture);
+  plNetworkProfileAnalysis analysis;
+  analysis.Analyze(capture);
+  if (!PL_TEST_BOOL(!analysis.m_Objects.IsEmpty() && analysis.m_Findings.GetCount() >= 7))
+  {
+    return;
+  }
+
+  plProfilingSystem::SessionDesc desc;
+  desc.m_sAppName = "Finding evidence";
+  desc.m_uiListenPort = 0;
+  desc.m_sCaptureFile = path;
+  if (!PL_TEST_BOOL(plProfilingSystem::StartSession(desc).Succeeded()))
+  {
+    return;
+  }
+  PL_SCOPE_EXIT(plProfilingSystem::StopSession());
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+
+  // A rank change must not change the linked subject in the recorded matrices.
+  plMath::Swap(analysis.m_Findings[0], analysis.m_Findings[1]);
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+
+  // Ambiguous keys must lose their links without invalidating other tables.
+  const auto duplicate = analysis.m_Objects[0];
+  analysis.m_Objects.PushBack(duplicate);
+  PL_TEST_BOOL(analysis.PublishFindings());
+  plProfilingSystem::StartNewFrame();
+
+  // Exercise the same opt-in listener lifecycle as the panel without loading an Editor.
+  if (plCommandLineUtils::GetGlobalInstance()->GetIntOption("-Profiler.FindingsPort", 0) != 0)
+  {
+    plProfilingSystem::StopSession();
+    plNetworkFindingPublisher publisher;
+    PL_TEST_BOOL(publisher.Publish(analysis));
+    PL_TEST_BOOL(plProfilingSystem::GetListenPort() != 0);
+    plProfilingSystem::StartNewFrame();
+    publisher.Reset();
+    PL_TEST_BOOL(!plProfilingSystem::IsActive());
+  }
+}
 
 PL_CREATE_SIMPLE_TEST(Network, ProfileAnalysis)
 {
