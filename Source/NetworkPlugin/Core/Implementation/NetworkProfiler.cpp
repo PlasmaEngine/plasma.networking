@@ -39,6 +39,7 @@ namespace
 
   struct PeerState
   {
+    plUInt64 m_uiPrivateSerial = 0;
     plNetworkProfileCapture m_Capture;
     plNetworkProfileSample m_Pending;
     plHashTable<plUInt32, plUInt32> m_PendingEntry; ///< (entry << 1 | received) -> index into m_Pending.m_Entries
@@ -50,6 +51,110 @@ namespace
 
   plMutex s_Mutex;
   std::atomic<plUInt64> s_TrafficTab{0};
+
+  plUInt64 RegisterEntries()
+  {
+    using Unit = plFrameMetrics::Unit;
+    using View = plFrameMetrics::View;
+    static const char* const rows[] = {
+      "RPC A", "RPC B", "RPC C", "More RPCs",
+      "Replica A", "Replica B", "Replica C", "More replicas",
+      "Game A", "Game B", "Game C", "More game",
+      "Other A", "Other B", "Other C", "More other"};
+    static const plFrameMetrics::Column columns[] = {
+      {"Sent bytes", Unit::Bytes, View::Stack},
+      {"Received bytes", Unit::Bytes, View::Stack},
+      {"Sent messages", Unit::Count, View::Heatmap},
+      {"Received messages", Unit::Count, View::Heatmap}};
+
+    return plFrameMetrics::Register("plasma.networking.entries", 1, "First entries per peer and class", "Entry", rows, columns, true);
+  }
+
+  // Called under s_Mutex. Keep each slot for the entire session, including
+  // after peer destruction. Never send the key, name or underlying object ID.
+  void SubmitEntries(PeerState& state)
+  {
+    struct Slot
+    {
+      plUInt64 m_uiPeer = 0;
+      plUInt16 m_uiEntry = 0;
+    };
+
+    static plFrameMetricBinding binding;
+    static plUInt64 uiLastHandle = 0;
+    static plUInt64 uiNextPeer = 0;
+    static Slot slots[4][3];
+    const auto handle = binding.Resolve(RegisterEntries);
+    if (!handle)
+    {
+      return;
+    }
+
+    if (handle != uiLastHandle)
+    {
+      for (auto& group : slots)
+      {
+        for (auto& slot : group)
+        {
+          slot = {};
+        }
+      }
+      uiLastHandle = handle;
+    }
+    if (!state.m_uiPrivateSerial)
+    {
+      state.m_uiPrivateSerial = ++uiNextPeer;
+    }
+
+    plUInt64 totals[16][4] = {};
+    for (const auto& sample : state.m_Pending.m_Entries)
+    {
+      const auto category = state.m_Capture.m_Entries[sample.m_uiEntry].m_Category;
+      plUInt32 group = 3;
+      switch (category)
+      {
+        case plNetworkTrafficCategory::Rpc:
+          group = 0;
+          break;
+        case plNetworkTrafficCategory::Replication:
+          group = 1;
+          break;
+        case plNetworkTrafficCategory::Game:
+          group = 2;
+          break;
+        default:
+          break;
+      }
+
+      plUInt32 index = 0;
+      for (; index < 3; ++index)
+      {
+        auto& slot = slots[group][index];
+        if (!slot.m_uiPeer)
+        {
+          slot = {state.m_uiPrivateSerial, sample.m_uiEntry};
+          break;
+        }
+        if (slot.m_uiPeer == state.m_uiPrivateSerial && slot.m_uiEntry == sample.m_uiEntry)
+        {
+          break;
+        }
+      }
+
+      auto& row = totals[group * 4 + index];
+      const plUInt32 direction = sample.m_bReceived ? 1 : 0;
+      row[direction] += sample.m_uiBytes;
+      row[direction + 2] += sample.m_uiMessages;
+    }
+
+    for (plUInt32 row = 0; row < 16; ++row)
+    {
+      if (totals[row][2] || totals[row][3])
+      {
+        plFrameMetrics::Add(handle, row, totals[row]);
+      }
+    }
+  }
 
   plUInt64 RegisterTransport()
   {
@@ -920,6 +1025,12 @@ void plNetworkProfiler::EndTick(const plNetworkPeer* pPeer, plUInt32 uiBudgetSki
 
   state.m_Pending.m_fTime = (now - state.m_Start).GetSeconds();
 #if PL_ENABLED(PL_NETWORK_PROFILER)
+  static const bool bEntries = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Entries", false);
+  if (bEntries)
+  {
+    SubmitEntries(state);
+  }
+
   // Only reuse totals available when the existing detailed recorder is on.
   // Its per-connection baseline handles reconnects and counter resets.
   static const bool bTransport = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Transport", false);
@@ -1030,6 +1141,7 @@ void plNetworkProfiler::Reset(const plNetworkPeer* pPeer)
     return;
 
   (*pState)->m_Capture.Clear();
+  (*pState)->m_uiPrivateSerial = 0;
   (*pState)->m_Pending = plNetworkProfileSample();
   (*pState)->m_PendingEntry.Clear();
   (*pState)->m_Start = plTime::Now();

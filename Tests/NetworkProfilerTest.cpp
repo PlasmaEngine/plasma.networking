@@ -53,6 +53,18 @@ namespace
 
 PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 {
+  const bool bEntries = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Entries", false);
+  const bool bPrevious = plNetworkProfiler::IsEnabled();
+  if (bEntries)
+  {
+    plNetworkProfiler::SetEnabled(true);
+  }
+  PL_SCOPE_EXIT(
+    if (bEntries)
+    {
+      plNetworkProfiler::SetEnabled(bPrevious);
+    });
+
   // The two worlds use the real ENet driver on an ephemeral loopback port.
   AdmissionObserver observer;
   NetworkEndpoint host;
@@ -106,7 +118,7 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 
   // In the live test only world updates may register the group before traffic.
   // A broken automatic binding must cause the external totals check to fail.
-  if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Traffic", false))
+  if (bEntries || plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Traffic", false))
   {
     host.Pump();
     client.Pump();
@@ -150,9 +162,12 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
   };
   PL_TEST_BOOL(PumpUntil(host, &client, nullptr, receivedAll));
   PL_TEST_INT(observer.m_uiMessages, uiMessages);
-  const auto handle = plNetworkProfiler::RegisterTrafficTab();
-  PL_TEST_BOOL(handle != 0);
-  PL_TEST_INT(plFrameMetrics::LostWindows(handle), 0);
+  if (!bEntries)
+  {
+    const auto handle = plNetworkProfiler::RegisterTrafficTab();
+    PL_TEST_BOOL(handle != 0);
+    PL_TEST_INT(plFrameMetrics::LostWindows(handle), 0);
+  }
   PL_TEST_INT(plFrameMetrics::LiveDrops(), 0);
 }
 
