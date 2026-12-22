@@ -4,6 +4,7 @@
 #include <Foundation/Configuration/CVar.h>
 #include <Foundation/IO/MemoryStream.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/Profiling/FrameMetrics.h>
 #include <Foundation/Threading/Lock.h>
 #include <Foundation/Threading/Mutex.h>
 #include <Foundation/Types/UniquePtr.h>
@@ -12,6 +13,7 @@
 #include <NetworkPlugin/Core/Driver/DriverInterface.h>
 #include <NetworkPlugin/Core/NetworkPeer.h>
 #include <NetworkPlugin/Core/NetworkProfiler.h>
+#include <atomic>
 
 plCVarBool cvar_NetworkProfilerEnabled("Networking.Profiler.Enabled", false, plCVarFlags::Default,
   "Records what every network peer sends and receives, per tick, connection, object and RPC, over the last minute.");
@@ -47,6 +49,40 @@ namespace
   };
 
   plMutex s_Mutex;
+  std::atomic<plUInt64> s_TrafficTab{0};
+
+  plUInt64 RegisterTransport()
+  {
+    using Unit = plFrameMetrics::Unit;
+    using View = plFrameMetrics::View;
+    static const char* const rows[] = {"All peers"};
+    static const plFrameMetrics::Column columns[] = {
+      {"Wire sent", Unit::Bytes, View::Chart},
+      {"Wire received", Unit::Bytes, View::Chart},
+      {"Packets lost", Unit::Count, View::Chart},
+      {"Budget skips", Unit::Count, View::Chart}};
+
+    return plFrameMetrics::Register("plasma.networking.transport", 1, "Transport per frame", "Scope", rows, columns, true);
+  }
+
+  void CountTraffic(plUInt64 uiHandle, plUInt8 uiType, plUInt32 uiLength, bool bReceived, plUInt32 uiCopies)
+  {
+    if (!plFrameMetrics::Generation() || !uiCopies)
+    {
+      return;
+    }
+
+    // Classify only the discriminator. Never inspect the message body for attribution.
+    plNetworkProfileCapture::EntryId unused;
+    const auto category = plNetworkProfiler::ClassifyMessage({&uiType, 1}, unused);
+    const plUInt64 uiBytes = static_cast<plUInt64>(uiLength) * uiCopies;
+    const plUInt64 values[] = {
+      bReceived ? 0 : uiBytes, bReceived ? uiBytes : 0,
+      bReceived ? 0u : uiCopies, bReceived ? uiCopies : 0u};
+
+    plFrameMetrics::Add(uiHandle, category, values);
+  }
+
   plHashTable<const plNetworkPeer*, plUniquePtr<PeerState>> s_Peers;
 
   const plString& CaptureFile()
@@ -712,10 +748,46 @@ plNetworkTrafficCategory::Enum plNetworkProfiler::ClassifyMessage(plArrayPtr<con
   }
 }
 
+plUInt64 plNetworkProfiler::RegisterTrafficTab()
+{
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+  using Unit = plFrameMetrics::Unit;
+  using View = plFrameMetrics::View;
+  static const char* const rows[] = {
+    "Protocol", "Time", "Level", "Spawn", "Replication", "Transform", "Prediction", "RPC", "Game", "Other"};
+  static_assert(PL_ARRAY_SIZE(rows) == plNetworkTrafficCategory::Count);
+
+  static const plFrameMetrics::Column metrics[] = {
+    {"Sent bytes", Unit::Bytes, View::Stack},
+    {"Received bytes", Unit::Bytes, View::Stack},
+    {"Sent messages", Unit::Count, View::Heatmap},
+    {"Received messages", Unit::Count, View::Heatmap}};
+
+  const auto handle = plFrameMetrics::Register("plasma.networking.traffic", 2, "Traffic per frame", "Category", rows, metrics, true);
+  s_TrafficTab.store(handle, std::memory_order_relaxed);
+  return handle;
+#else
+  return 0;
+#endif
+}
+
 void plNetworkProfiler::RecordSend(const plNetworkPeer* pPeer, plArrayPtr<const plUInt8> message, bool bToServer, plArrayPtr<const plNetworkConnection> targets)
 {
-  if (!IsEnabled() || pPeer == nullptr || message.IsEmpty())
+  if (pPeer == nullptr || message.IsEmpty())
+  {
     return;
+  }
+
+  if (const auto handle = s_TrafficTab.load(std::memory_order_relaxed))
+  {
+    const plUInt32 uiCopies = bToServer || IsClientPeer(pPeer) ? 1u : targets.GetCount();
+    CountTraffic(handle, message[0], message.GetCount(), false, uiCopies);
+  }
+
+  if (!IsEnabled())
+  {
+    return;
+  }
 
   PL_LOCK(s_Mutex);
   PeerState& state = GetState(pPeer);
@@ -744,8 +816,20 @@ void plNetworkProfiler::RecordSend(const plNetworkPeer* pPeer, plArrayPtr<const 
 
 void plNetworkProfiler::RecordReceive(const plNetworkPeer* pPeer, const plNetworkConnection& sender, plArrayPtr<const plUInt8> message)
 {
-  if (!IsEnabled() || pPeer == nullptr || message.IsEmpty())
+  if (pPeer == nullptr || message.IsEmpty())
+  {
     return;
+  }
+
+  if (const auto handle = s_TrafficTab.load(std::memory_order_relaxed))
+  {
+    CountTraffic(handle, message[0], message.GetCount(), true, 1);
+  }
+
+  if (!IsEnabled())
+  {
+    return;
+  }
 
   PL_LOCK(s_Mutex);
   PeerState& state = GetState(pPeer);
@@ -835,6 +919,28 @@ void plNetworkProfiler::EndTick(const plNetworkPeer* pPeer, plUInt32 uiBudgetSki
   }
 
   state.m_Pending.m_fTime = (now - state.m_Start).GetSeconds();
+#if PL_ENABLED(PL_NETWORK_PROFILER)
+  // Only reuse totals available when the existing detailed recorder is on.
+  // Its per-connection baseline handles reconnects and counter resets.
+  static const bool bTransport = plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Transport", false);
+  if (bTransport)
+  {
+    static thread_local plFrameMetricBinding transport;
+    if (const auto handle = transport.Resolve(RegisterTransport))
+    {
+      plUInt64 totals[] = {0, 0, 0, state.m_Pending.m_uiBudgetSkips};
+      for (const auto& connection : state.m_Pending.m_Connections)
+      {
+        totals[0] += connection.m_uiWireBytesSent;
+        totals[1] += connection.m_uiWireBytesReceived;
+        totals[2] += connection.m_uiPacketsLost;
+      }
+
+      plFrameMetrics::Add(handle, 0, totals);
+    }
+  }
+#endif
+
   state.m_Capture.AddSample(std::move(state.m_Pending));
   state.m_Pending = plNetworkProfileSample();
   state.m_PendingEntry.Clear();

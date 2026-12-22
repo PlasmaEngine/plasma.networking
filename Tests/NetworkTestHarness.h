@@ -315,11 +315,12 @@ namespace NetworkTestHarness
       Client,
     };
 
-    bool StartAs(Role role, plUInt16 uiPort = 0)
+    bool StartAs(Role role, plUInt16 uiPort = 0, bool bLoopbackOnly = false)
     {
       PL_LOCK(m_World.GetWriteMarker());
       plNetworkConfig config;
       config.m_sServerAddress = "127.0.0.1";
+      config.m_bLoopbackOnly = bLoopbackOnly;
       config.m_uiServerPort = uiPort;
       config.m_uiMessagePoolSize = m_uiMessagePoolSize;
       config.m_Simulation = m_Simulation;

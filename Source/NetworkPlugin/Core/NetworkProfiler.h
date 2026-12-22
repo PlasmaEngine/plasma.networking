@@ -178,6 +178,9 @@ public:
   static bool IsEnabled();
   static void SetEnabled(bool bEnabled);
 
+  /// Explicit opt-in after StartSession. Re-register after SDK restart.
+  static plUInt64 RegisterTrafficTab();
+
   static void RecordSend(const plNetworkPeer* pPeer, plArrayPtr<const plUInt8> message, bool bToServer, plArrayPtr<const plNetworkConnection> targets);
   static void RecordReceive(const plNetworkPeer* pPeer, const plNetworkConnection& sender, plArrayPtr<const plUInt8> message);
 

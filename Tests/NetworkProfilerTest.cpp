@@ -3,6 +3,8 @@
 #include <Foundation/IO/FileSystem/FileReader.h>
 #include <Foundation/IO/FileSystem/FileWriter.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/Profiling/FrameMetrics.h>
+#include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
@@ -48,6 +50,111 @@ namespace
     return sample;
   }
 } // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
+{
+  // The two worlds use the real ENet driver on an ephemeral loopback port.
+  AdmissionObserver observer;
+  NetworkEndpoint host;
+  NetworkEndpoint client;
+  observer.m_pModule = host.m_pModule;
+  host.m_pModule->RegisterNetworkObject(&observer);
+  if (!PL_TEST_BOOL(host.StartAs(NetworkEndpoint::Role::Server, 0, true)))
+  {
+    return;
+  }
+
+  const auto* pHost = plNetworkTestAccess::Host(host.m_pModule->GetPeer());
+  // ENet stores IPv4 addresses as IPv6-mapped values on this platform.
+  ENetAddress loopback = {};
+  if (!PL_TEST_BOOL(enet_address_set_host(&loopback, "127.0.0.1") == 0) ||
+      !PL_TEST_BOOL(pHost && plMemoryUtils::Compare(&pHost->address.host, &loopback.host, 1) == 0))
+  {
+    return;
+  }
+
+  if (!PL_TEST_BOOL(client.Start(false, pHost->address.port)) ||
+      !PL_TEST_BOOL(PumpUntil(host, &client, nullptr, [&]
+        { return client.m_pModule->IsConnected(); })))
+  {
+    return;
+  }
+
+  plStringBuilder path = plTestFramework::GetInstance()->GetAbsOutputPath();
+  plStringBuilder fileName;
+  fileName.SetFormat("TrafficTab-{0}.plprof", pHost->address.port);
+  path.AppendPath(fileName);
+  if (!PL_TEST_BOOL(!plOSFile::ExistsFile(path)))
+  {
+    return;
+  }
+
+  plProfilingSystem::SessionDesc desc;
+  desc.m_sAppName = "Traffic loopback";
+  const auto port = plCommandLineUtils::GetGlobalInstance()->GetIntOption("-TrafficTabPort", 0);
+  if (!PL_TEST_BOOL(port == 0 || (port >= 24000 && port < 44000)))
+  {
+    return;
+  }
+  desc.m_uiListenPort = static_cast<plUInt16>(port);
+  desc.m_sCaptureFile = path;
+  if (!PL_TEST_BOOL(plProfilingSystem::StartSession(desc).Succeeded()))
+  {
+    return;
+  }
+  PL_SCOPE_EXIT(plProfilingSystem::StopSession());
+
+  // In the live test only world updates may register the group before traffic.
+  // A broken automatic binding must cause the external totals check to fail.
+  if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Traffic", false))
+  {
+    host.Pump();
+    client.Pump();
+  }
+  else if (!PL_TEST_BOOL(plNetworkProfiler::RegisterTrafficTab() != 0))
+  {
+    return;
+  }
+
+  const plUInt32 uiMessages = port ? 960 : 32;
+  for (plUInt32 i = 0; i < uiMessages; ++i)
+  {
+    {
+      PL_LOCK(client.m_World.GetWriteMarker());
+      auto* pPeer = client.m_pModule->GetPeer();
+      if (!PL_TEST_BOOL(pPeer != nullptr))
+      {
+        return;
+      }
+
+      auto message = pPeer->BeginSendMessage();
+      message.WriteUInt8(plNetworkMessageIDs::UserMessageStart);
+      message.WriteUInt32(i);
+      message.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
+      PL_TEST_BOOL(pPeer->SendToServer(message).Succeeded());
+    }
+
+    client.Pump();
+    host.Pump();
+    if (port)
+    {
+      plThreadUtils::Sleep(plTime::MakeFromMilliseconds(20));
+    }
+    plProfilingSystem::StartNewFrame();
+  }
+
+  const auto receivedAll = [&]()
+  {
+    plProfilingSystem::StartNewFrame();
+    return observer.m_uiMessages == uiMessages;
+  };
+  PL_TEST_BOOL(PumpUntil(host, &client, nullptr, receivedAll));
+  PL_TEST_INT(observer.m_uiMessages, uiMessages);
+  const auto handle = plNetworkProfiler::RegisterTrafficTab();
+  PL_TEST_BOOL(handle != 0);
+  PL_TEST_INT(plFrameMetrics::LostWindows(handle), 0);
+  PL_TEST_INT(plFrameMetrics::LiveDrops(), 0);
+}
 
 PL_CREATE_SIMPLE_TEST(Network, Profiler)
 {
