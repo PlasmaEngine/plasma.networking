@@ -127,6 +127,9 @@ public:
   /// Call once per chosen frame for one source. Rows represent rank, not entity identity.
   bool PublishFindings(plUInt64 uiSource = 0) const;
 
+  /// Submit the complete category population and clock bounds of this analysis.
+  bool PublishWindow() const;
+
   /// "Server" for a client's connection to its server, else "Connection <id>".
   static plString GetConnectionName(plUInt32 uiConnection);
 

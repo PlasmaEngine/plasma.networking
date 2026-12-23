@@ -149,6 +149,8 @@ private:
   plNetworkProfileCapture m_Capture;
   plNetworkProfileAnalysis m_Analysis;
   plNetworkFindingPublisher m_FindingPublisher;
+  bool m_bWindowPending = false;
+  plTime m_LastPublication = plTime::MakeZero();
   bool m_bLive = true;
   plUInt32 m_uiWindowSeconds = 60;
   bool m_bHasSelection = false;
