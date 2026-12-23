@@ -12,6 +12,7 @@
 #include <Foundation/Threading/AtomicInteger.h>
 #include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/RefCounted.h>
+#include <Foundation/Utilities/CommandLineUtils.h>
 #include <Foundation/Utilities/ConversionUtils.h>
 #include <GameUiPlugin/Components/UiMessages.h>
 #include <GameUiPlugin/Elements/UiDrawList.h>
@@ -1158,6 +1159,8 @@ void plNetworkProfilerPanel::Analyze()
   double fFrom, fTo;
   GetRange(fFrom, fTo);
   m_Analysis.Analyze(m_Capture, fFrom, fTo);
+  m_bWindowPending = m_Source == Source::Instance && m_bLive && m_sFile.IsEmpty() && !m_Capture.m_Samples.IsEmpty() &&
+                     plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Windows", false);
 
   BuildBins();
   if (m_iHoverBin >= static_cast<plInt32>(m_Bins.GetCount()))
@@ -1279,6 +1282,18 @@ void plNetworkProfilerPanel::Tick()
 
   UpdateSource();
 
+  // Coalesce drag completions, Show and window changes. Never publish local
+  // files or an old source after a switch, pause or failed pull.
+  if (m_bWindowPending && plTime::Now() - m_LastPublication >= s_PullInterval)
+  {
+    m_bWindowPending = false;
+    if (m_bLive && m_Source == Source::Instance && m_sFile.IsEmpty() && m_sPullError.IsEmpty())
+    {
+      m_FindingPublisher.Publish(m_Analysis);
+      m_LastPublication = plTime::Now();
+    }
+  }
+
   if (pRunner->GetVersion() != m_uiSeenVersion)
     RequestRedraw();
 
@@ -1352,9 +1367,10 @@ void plNetworkProfilerPanel::FinishPull()
   m_Capture = std::move(pJob->m_Capture);
   Analyze();
 
-  // Only the accepted live response is a new observation. Scrubbing and
-  // loading a local file also call Analyze but must never publish its contents.
-  m_FindingPublisher.Publish(m_Analysis);
+  if (!m_bWindowPending && !m_Capture.m_Samples.IsEmpty())
+  {
+    m_FindingPublisher.Publish(m_Analysis);
+  }
 }
 
 void plNetworkProfilerPanel::LoadFile(plStringView sFile)
@@ -2265,6 +2281,7 @@ void plNetworkProfilerPanel::OnUiEvent(const plMsgUiEvent& event)
   else if (sId == "Profiler.live")
   {
     m_bLive = !m_bLive;
+    m_bWindowPending = false;
     m_LastPull = plTime::MakeZero();
     m_bBuilt = false;
     RefreshBindings();

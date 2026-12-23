@@ -551,7 +551,18 @@ PL_CREATE_SIMPLE_TEST(Network, FindingEvidence)
   PL_TEST_BOOL(analysis.PublishFindings());
   plProfilingSystem::StartNewFrame();
 
-  // Exercise the same opt-in listener lifecycle as the panel without loading an Editor.
+  // A partial window followed by an empty window must clear all prior rates.
+  if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-Profiler.Windows", false))
+  {
+    analysis.Analyze(capture, 2.25, 4.75);
+    PL_TEST_BOOL(analysis.PublishWindow());
+    plProfilingSystem::StartNewFrame();
+    analysis.Analyze(capture, 20.0, 30.0);
+    PL_TEST_BOOL(analysis.PublishWindow());
+    plProfilingSystem::StartNewFrame();
+  }
+
+  // Listener ownership is independent of the selected time range.
   if (plCommandLineUtils::GetGlobalInstance()->GetIntOption("-Profiler.FindingsPort", 0) != 0)
   {
     plProfilingSystem::StopSession();

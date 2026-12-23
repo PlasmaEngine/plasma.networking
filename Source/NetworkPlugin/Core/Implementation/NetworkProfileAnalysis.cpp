@@ -162,7 +162,69 @@ bool plNetworkFindingPublisher::Publish(const plNetworkProfileAnalysis& analysis
     static plUInt64 uiNextSource = 0;
     m_uiSource = ++uiNextSource;
   }
-  return analysis.PublishFindings(m_uiSource);
+  const bool findings = analysis.PublishFindings(m_uiSource);
+  if (options->GetBoolOption("-Profiler.Windows", false))
+  {
+    return analysis.PublishWindow() && findings;
+  }
+  return findings;
+}
+
+bool plNetworkProfileAnalysis::PublishWindow() const
+{
+  using Unit = plFrameMetrics::Unit;
+  using View = plFrameMetrics::View;
+  static thread_local plFrameMetricBinding categories;
+  const auto table = categories.Resolve(
+    []() -> plUInt64
+    {
+      static const char* const rows[] = {
+        "Protocol", "Time", "Level", "Spawn", "Replication", "Transform", "Prediction", "RPC", "Game", "Other"};
+      static_assert(PL_ARRAY_SIZE(rows) == plNetworkTrafficCategory::Count);
+      static const plFrameMetrics::Column columns[] = {{"Sent bytes per second", Unit::Bytes, View::Chart},
+        {"Received bytes per second", Unit::Bytes, View::Chart}, {"Messages per second", Unit::Count, View::Heatmap},
+        {"Mean message bytes", Unit::Bytes, View::Chart}};
+      return plFrameMetrics::Register("plasma.networking.window.categories", 1, "Window rates", "Category", rows, columns, false);
+    });
+
+  static thread_local plFrameMetricBinding window;
+  const auto bounds = window.Resolve(
+    []() -> plUInt64
+    {
+      static const char* const rows[] = {"Selection"};
+      static const plFrameMetrics::Column columns[] = {{"Source start", Unit::Milliseconds, View::Interval},
+        {"Source span", Unit::Milliseconds, View::Chart}, {"Rate denominator", Unit::Milliseconds, View::Chart},
+        {"Max RTT", Unit::Milliseconds, View::Chart}};
+      return plFrameMetrics::Register("plasma.networking.window", 1, "Analysis window", "Range", rows, columns, false);
+    });
+  if (!table || !bounds || m_Categories.GetCount() > plNetworkTrafficCategory::Count)
+  {
+    return false;
+  }
+
+  // The analyzer sorts by share. Use the fixed category ordinal so rank changes
+  // and categories absent from the next selection cannot move or retain data.
+  float rates[4 * plNetworkTrafficCategory::Count] = {};
+  for (const auto& row : m_Categories)
+  {
+    const auto category = static_cast<plUInt32>(row.m_Category);
+    if (category >= plNetworkTrafficCategory::Count)
+    {
+      return false;
+    }
+    float* cells = rates + 4 * category;
+    cells[0] = static_cast<float>(row.m_fSentPerSecond);
+    cells[1] = static_cast<float>(row.m_fReceivedPerSecond);
+    cells[2] = static_cast<float>(row.m_fMessagesPerSecond);
+    cells[3] = static_cast<float>(row.m_fAverageSize);
+  }
+
+  const float times[] = {
+    static_cast<float>(m_fFrom * 1000.0),
+    static_cast<float>(plMath::Max(0.0, m_fTo - m_fFrom) * 1000.0),
+    static_cast<float>(m_Summary.m_fDuration * 1000.0),
+    m_Summary.m_fMaxRttMs};
+  return plFrameMetrics::Snapshot(bounds, times) && plFrameMetrics::Snapshot(table, rates);
 }
 
 void plNetworkFindingPublisher::Reset()
