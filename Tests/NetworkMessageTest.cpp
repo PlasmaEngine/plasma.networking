@@ -54,6 +54,46 @@ PL_CREATE_SIMPLE_TEST(Network, MessageBoundsAndQuantization)
     PL_TEST_BOOL(boundedPosition.IsEqual(sourcePosition, 0.01f));
   }
 
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Data buffers round trip")
+  {
+    PL_TEST_BOOL(plNetworkSerializer::IsVariantTypeSupported(plVariantType::DataBuffer));
+
+    plDataBuffer source;
+    for (plUInt32 i = 0; i < 20; ++i)
+      source.PushBack(static_cast<plUInt8>(i * 13));
+
+    plUInt8 buffer[64] = {};
+    plNetworkMessage writer(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+    plNetworkSerializer::WriteVariantEncoded(writer, plVariant(source), plNetSerializeEncoding::Default);
+    plNetworkSerializer::WriteVariantEncoded(writer, plVariant(plDataBuffer()), plNetSerializeEncoding::Default);
+    PL_TEST_BOOL(!writer.HasWriteError());
+
+    plNetworkMessage reader(buffer, 0, PL_ARRAY_SIZE(buffer), writer.m_uiLength, 0);
+    const plVariant full = plNetworkSerializer::ReadVariantEncoded(reader, plVariantType::DataBuffer, plNetSerializeEncoding::Default);
+    const plVariant empty = plNetworkSerializer::ReadVariantEncoded(reader, plVariantType::DataBuffer, plNetSerializeEncoding::Default);
+    PL_TEST_BOOL(!reader.HasReadError());
+    PL_TEST_INT(reader.m_uiPosition, writer.m_uiLength);
+    PL_TEST_BOOL(full.IsA<plDataBuffer>() && full.Get<plDataBuffer>() == source);
+    PL_TEST_BOOL(empty.IsA<plDataBuffer>() && empty.Get<plDataBuffer>().IsEmpty());
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Data buffers that don't fit fail safely")
+  {
+    plDataBuffer source;
+    source.SetCount(32);
+
+    plUInt8 buffer[16] = {};
+    plNetworkMessage writer(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+    writer.WriteDataBuffer(source);
+    PL_TEST_BOOL(writer.HasWriteError());
+
+    // claims more bytes than the message has
+    plUInt8 hostile[8] = {0xFF, 0xFF, 1, 2, 3, 4, 5, 6};
+    plNetworkMessage reader(hostile, 0, PL_ARRAY_SIZE(hostile), PL_ARRAY_SIZE(hostile), 0);
+    PL_TEST_BOOL(reader.ReadDataBuffer().IsEmpty());
+    PL_TEST_BOOL(reader.HasReadError());
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "Prediction input redundancy is bounded")
   {
     plUInt8 buffer[8] = {};

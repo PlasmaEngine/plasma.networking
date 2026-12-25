@@ -200,6 +200,36 @@ public:
     return plString(buffer.GetData());
   }
 
+  /// The data has to fit into the message, see plNetworkConfig::m_uiMessageSize. If it doesn't, the message has a write error.
+  PL_FORCE_INLINE void WriteDataBuffer(const plDynamicArray<plUInt8>& value)
+  {
+    if (value.GetCount() > plMath::MaxValue<plUInt16>())
+    {
+      m_bWriteError = true;
+      return;
+    }
+    WriteUInt16(static_cast<plUInt16>(value.GetCount()));
+    if (!value.IsEmpty())
+      WriteBytes(value.GetData(), value.GetCount());
+  }
+
+  PL_FORCE_INLINE plDynamicArray<plUInt8> ReadDataBuffer()
+  {
+    plDynamicArray<plUInt8> value;
+
+    // the length comes from the network, so it is checked before anything is allocated
+    const plUInt16 uiLength = ReadUInt16();
+    if (uiLength > GetRemainingBytes())
+      m_bReadError = true;
+
+    if (uiLength > 0 && !m_bReadError)
+    {
+      value.SetCountUninitialized(uiLength);
+      ReadBytes(value.GetData(), uiLength);
+    }
+    return value;
+  }
+
   PL_FORCE_INLINE void WriteStringView(const plStringView& value)
   {
     if (value.GetElementCount() > plMath::MaxValue<plUInt16>())
