@@ -448,6 +448,8 @@ plVariantType::Enum plNetworkSerializer::GetVariantTypeForProperty(const plAbstr
     return plVariantType::String;
   else if (pPropType == plGetStaticRTTI<plColor>())
     return plVariantType::Color;
+  else if (pPropType == plGetStaticRTTI<plDataBuffer>())
+    return plVariantType::DataBuffer;
   else if (pProp->GetFlags().IsSet(plPropertyFlags::IsEnum))
     return plVariantType::Int64;
 
@@ -461,7 +463,7 @@ bool plNetworkSerializer::IsVariantTypeSupported(plVariantType::Enum type)
          type == plVariantType::UInt32 || type == plVariantType::Int64 || type == plVariantType::UInt64 ||
          type == plVariantType::Float || type == plVariantType::Double || type == plVariantType::Vector2 ||
          type == plVariantType::Vector3 || type == plVariantType::Vector4 || type == plVariantType::Quaternion ||
-         type == plVariantType::String || type == plVariantType::Color;
+         type == plVariantType::String || type == plVariantType::Color || type == plVariantType::DataBuffer;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -575,6 +577,10 @@ void plNetworkSerializer::WriteVariantEncoded(plNetworkMessage& msg, const plVar
       break;
     }
 
+    case plVariantType::DataBuffer:
+      msg.WriteDataBuffer(value.Get<plDataBuffer>());
+      break;
+
     default:
       plLog::Warning("PL Net: Unsupported variant type {} for network serialization", static_cast<int>(value.GetType()));
       break;
@@ -670,6 +676,9 @@ plVariant plNetworkSerializer::ReadVariantEncoded(plNetworkMessage& msg, plVaria
       float a = msg.ReadFloat();
       return plVariant(plColor(r, g, b, a));
     }
+
+    case plVariantType::DataBuffer:
+      return plVariant(msg.ReadDataBuffer());
 
     default:
       plLog::Warning("PL Net: Unsupported variant type {} for network deserialization", static_cast<int>(expectedType));
