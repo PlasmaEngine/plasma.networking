@@ -416,6 +416,7 @@ void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
   m_HeldMessages.Clear();
   m_HeldReady.Clear();
   m_uiHeldBytes = 0;
+  m_InitialStateRetries.Clear();
   if (m_pLocalClient)
   {
     PL_DEFAULT_DELETE(m_pLocalClient);
@@ -604,8 +605,7 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
           }
 
           msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
-          m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-          m_pPeer->SendToServer(msg).IgnoreResult();
+          CountQueuedBytes(m_pPeer->SendToServer(msg), msg.m_uiLength).IgnoreResult();
         }
         else
         {
@@ -968,6 +968,10 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
   {
     if (IsServer() || IsHost())
     {
+      if (!m_InitialStateRetries.IsEmpty())
+        RetryInitialStates(timeNow);
+      if (m_bStopRequested)
+        return;
       RecordLagCompensationSnapshots();
     }
 
@@ -1079,8 +1083,7 @@ void plNetworkWorldModule::RelayComponentState(plNetworkComponent* pComponent, p
     WriteReplicationHeader(relay, m_uiServerClientID, pComponent->GetNetID());
     pComponent->NetworkRelayForClient(received, relay, pClient->m_uiClientID);
     relay.SetChannelType(pComponent->GetChannelType());
-    m_BandwidthManager.RecordBytesSent(relay.m_uiLength);
-    m_pPeer->SendTo(relay, pClient->m_Connection).IgnoreResult();
+    CountQueuedBytes(m_pPeer->SendTo(relay, pClient->m_Connection), relay.m_uiLength).IgnoreResult();
   }
 }
 
@@ -1187,6 +1190,13 @@ bool plNetworkWorldModule::IsReplicationTick(plTime now)
   return true;
 }
 
+plResult plNetworkWorldModule::CountQueuedBytes(plResult queued, plUInt32 uiBytes)
+{
+  if (queued.Succeeded())
+    m_BandwidthManager.RecordBytesSent(uiBytes);
+  return queued;
+}
+
 bool plNetworkWorldModule::ShouldSendComponent(plNetworkComponent* pComponent) const
 {
   // Whoever may write the state sends it: the server for its own state and for objects nobody owns, the owner for
@@ -1202,8 +1212,7 @@ plResult plNetworkWorldModule::SendComponentState(plNetworkComponent* pComponent
     WriteReplicationHeader(msg, m_uiLocalClientID, pComponent->GetNetID());
     pComponent->NetworkSerializeForClient(msg, m_uiServerClientID, false);
     msg.SetChannelType(pComponent->GetChannelType());
-    m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-    return m_pPeer->SendToServer(msg);
+    return CountQueuedBytes(m_pPeer->SendToServer(msg), msg.m_uiLength);
   }
 
   if (!pComponent->RequiresPerRecipientSerialization())
@@ -1224,8 +1233,7 @@ plResult plNetworkWorldModule::SendComponentState(plNetworkComponent* pComponent
     WriteReplicationHeader(msg, m_uiLocalClientID, pComponent->GetNetID());
     pComponent->NetworkSerializeForClient(msg, pTargetClient->m_uiClientID, false);
     msg.SetChannelType(pComponent->GetChannelType());
-    m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-    if (m_pPeer->SendTo(msg, pTargetClient->m_Connection).Failed())
+    if (CountQueuedBytes(m_pPeer->SendTo(msg, pTargetClient->m_Connection), msg.m_uiLength).Failed())
       result = PL_FAILURE;
   }
 
@@ -1373,8 +1381,7 @@ void plNetworkWorldModule::HandleHandshake(plNetworkEvent& event, plNetworkClien
   msgReply.WriteUInt32(NETWORK_PROTOCOL_VERSION);
   msgReply.WriteUInt32(replyMessage.m_uiClientID);
   msgReply.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
-  m_BandwidthManager.RecordBytesSent(msgReply.m_uiLength);
-  m_pPeer->SendTo(msgReply, event.m_Sender).IgnoreResult();
+  CountQueuedBytes(m_pPeer->SendTo(msgReply, event.m_Sender), msgReply.m_uiLength).IgnoreResult();
 
   if (!replyMessage.m_bSuccess)
   {
@@ -1479,8 +1486,7 @@ plResult plNetworkWorldModule::SendToConnectedClients(const plNetworkMessage& ms
 
   plHybridArray<plNetworkConnection, 32> targets;
   GetConnectedTargets(targets, uiExcludeClientID);
-  m_BandwidthManager.RecordBytesSent(msg.m_uiLength * targets.GetCount());
-  return m_pPeer->SendTo(msg, targets.GetArrayPtr());
+  return CountQueuedBytes(m_pPeer->SendTo(msg, targets.GetArrayPtr()), msg.m_uiLength * targets.GetCount());
 }
 
 plResult plNetworkWorldModule::SendToClient(const plNetworkMessage& msg, plUInt32 uiClientID)
@@ -1492,8 +1498,7 @@ plResult plNetworkWorldModule::SendToClient(const plNetworkMessage& msg, plUInt3
   if (pClient == nullptr || pClient->m_ConnectionState != plNetworkConnectionState::Connected)
     return PL_FAILURE;
 
-  m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-  return m_pPeer->SendTo(msg, pClient->m_Connection);
+  return CountQueuedBytes(m_pPeer->SendTo(msg, pClient->m_Connection), msg.m_uiLength);
 }
 
 
@@ -1777,17 +1782,75 @@ void plNetworkWorldModule::SyncComponentStatesToClient(plNetworkClient* pClient)
 
 void plNetworkWorldModule::SyncComponentStateToClient(plNetworkComponent* pComponent, plNetworkClient* pClient)
 {
-  if (!pComponent || !pClient || !m_pPeer)
+  if (!pComponent || !pClient || !m_pPeer || IsClient() || pClient->m_ConnectionState != plNetworkConnectionState::Connected)
     return;
 
+  const plUInt32 uiClientID = pClient->m_uiClientID;
+  const plUInt32 uiConnectionID = pClient->m_Connection.m_uiConnectionID;
+  const plUInt32 uiComponentID = pComponent->GetNetID();
+  const auto hComponent = pComponent->GetHandle();
+  const plUInt64 key = (static_cast<plUInt64>(uiClientID) << 32) | uiComponentID;
   plNetworkMessage msg = m_pPeer->BeginSendMessage();
-  WriteReplicationHeader(msg, m_uiServerClientID, pComponent->GetNetID());
+  WriteReplicationHeader(msg, m_uiServerClientID, uiComponentID);
 
-  // Let the component serialize its current state
-  pComponent->NetworkSerializeForClient(msg, pClient->m_uiClientID, true);
+  pComponent->NetworkSerializeForClient(msg, uiClientID, true);
+  if (m_bStopRequested || !m_pPeer)
+    return;
 
   msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
-  SendToClient(msg, pClient->m_uiClientID).IgnoreResult();
+  if (!msg.HasWriteError())
+  {
+    if (SendToClient(msg, uiClientID).Succeeded() && !m_InitialStateRetries.IsEmpty())
+      m_InitialStateRetries.Remove(key);
+    return;
+  }
+
+  // Dirty replication skips InitialOnly fields. Retry the current snapshot for just this recipient.
+  auto& retry = m_InitialStateRetries[key];
+  if (retry.m_hComponent != hComponent || retry.m_uiConnectionID != uiConnectionID)
+  {
+    retry.m_hComponent = hComponent;
+    retry.m_uiConnectionID = uiConnectionID;
+    retry.m_uiRetries = 0;
+  }
+  if (retry.m_uiRetries >= 3)
+  {
+    m_InitialStateRetries.Remove(key);
+    plLog::Warning("PL Net: Initial state for component {} and client {} still does not fit {} bytes after three retries.",
+      uiComponentID, uiClientID, msg.m_uiBufferSize);
+    return;
+  }
+  retry.m_NextAttempt = plNetworkClock::Now() + plTime::MakeFromMilliseconds(100 << retry.m_uiRetries);
+  ++retry.m_uiRetries;
+}
+
+void plNetworkWorldModule::RetryInitialStates(plTime now)
+{
+  // Limit retry work per tick. Serialization may remove entries, so collect keys before invoking game code.
+  plHybridArray<plUInt64, 8> due;
+  for (auto it = m_InitialStateRetries.GetIterator(); it.IsValid() && due.GetCount() < 8; ++it)
+  {
+    if (it.Value().m_NextAttempt <= now)
+      due.PushBack(it.Key());
+  }
+  for (plUInt64 key : due)
+  {
+    if (m_bStopRequested)
+      return;
+    InitialStateRetry retry;
+    if (!m_InitialStateRetries.TryGetValue(key, retry))
+      continue;
+    auto* pClient = GetClient(static_cast<plUInt32>(key >> 32));
+    plNetworkComponent* pComponent = nullptr;
+    if (!pClient || pClient->m_ConnectionState != plNetworkConnectionState::Connected ||
+        pClient->m_Connection.m_uiConnectionID != retry.m_uiConnectionID ||
+        !GetWorld()->TryGetComponent(retry.m_hComponent, pComponent) || FindNetworkComponent(static_cast<plUInt32>(key)) != pComponent)
+    {
+      m_InitialStateRetries.Remove(key);
+      continue;
+    }
+    SyncComponentStateToClient(pComponent, pClient);
+  }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1804,8 +1867,7 @@ void plNetworkWorldModule::SendDisconnect(plNetworkDisconnectReason::Enum reason
   msg.WriteUInt32(m_uiLocalClientID);
   msg.WriteUInt8(static_cast<plUInt8>(reason));
   msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
-  m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-  m_pPeer->SendToServer(msg).IgnoreResult();
+  CountQueuedBytes(m_pPeer->SendToServer(msg), msg.m_uiLength).IgnoreResult();
 
   plLog::Dev("PL Net: Sent disconnect (reason: {})", static_cast<plUInt8>(reason));
 }
@@ -1846,8 +1908,7 @@ void plNetworkWorldModule::KickClient(plUInt32 uiClientID, plNetworkDisconnectRe
   msg.WriteUInt32(m_uiServerClientID);
   msg.WriteUInt8(static_cast<plUInt8>(reason));
   msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
-  m_BandwidthManager.RecordBytesSent(msg.m_uiLength);
-  m_pPeer->SendTo(msg, pClient->m_Connection).IgnoreResult();
+  CountQueuedBytes(m_pPeer->SendTo(msg, pClient->m_Connection), msg.m_uiLength).IgnoreResult();
 
   // Disconnect sends what is queued, the reason included, before it closes. Admission state is revoked before
   // any subsequent event; the record is reclaimed after dispatch, not while it is in use.
