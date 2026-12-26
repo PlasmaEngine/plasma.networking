@@ -154,15 +154,14 @@ void plNetworkedPropertiesComponent::ResolveEntries()
   for (plUInt32 uiEntry = 0; uiEntry < m_ResolvedEntries.GetCount(); ++uiEntry)
   {
     const plNetworkedPropertyEntry& entry = m_Properties[uiEntry];
+    ResolvedEntry& resolved = m_ResolvedEntries[uiEntry];
 
     if (entry.m_sComponentType.IsEqual("plGameObject"))
     {
       const plAbstractProperty* pProperty = plGetStaticRTTI<plGameObject>()->FindPropertyByName(entry.m_sProperty);
-      ResolvedEntry& resolved = m_ResolvedEntries[uiEntry];
 
       if (pProperty != nullptr && pProperty->GetCategory() == plPropertyCategory::Member)
       {
-        resolved.m_pInstance = GetOwner();
         resolved.m_pProperty = static_cast<const plAbstractMemberProperty*>(pProperty);
         resolved.m_VariantType = plNetworkSerializer::GetVariantTypeForProperty(resolved.m_pProperty);
         resolved.m_bResolved = plNetworkSerializer::IsVariantTypeSupported(resolved.m_VariantType);
@@ -170,16 +169,8 @@ void plNetworkedPropertiesComponent::ResolveEntries()
       }
       else if (pProperty != nullptr && pProperty->GetCategory() == plPropertyCategory::Set && entry.m_sProperty.IsEqual("Tags"))
       {
-        resolved.m_pInstance = GetOwner();
         resolved.m_bResolved = true;
         resolved.m_Kind = ResolvedEntry::Kind::GameObjectTags;
-      }
-
-      if (resolved.m_bResolved)
-      {
-        resolved.m_LastObserved = GetCurrentValue(resolved);
-        if (!entry.m_sProfile.IsEmpty())
-          resolved.m_hProfile = plResourceManager::LoadResource<plNetworkReplicationProfileResource>(entry.m_sProfile);
       }
     }
     else
@@ -198,27 +189,39 @@ void plNetworkedPropertiesComponent::ResolveEntries()
         if (pProperty == nullptr || pProperty->GetCategory() != plPropertyCategory::Member)
           break;
 
-        ResolvedEntry& resolved = m_ResolvedEntries[uiEntry];
-        resolved.m_pInstance = pComponent;
+        resolved.m_hComponent = pComponent->GetHandle();
         resolved.m_pProperty = static_cast<const plAbstractMemberProperty*>(pProperty);
         resolved.m_VariantType = plNetworkSerializer::GetVariantTypeForProperty(resolved.m_pProperty);
         resolved.m_bResolved = plNetworkSerializer::IsVariantTypeSupported(resolved.m_VariantType);
         resolved.m_Kind = resolved.m_bResolved ? ResolvedEntry::Kind::Member : ResolvedEntry::Kind::Invalid;
-        if (resolved.m_bResolved)
-        {
-          resolved.m_LastObserved = GetCurrentValue(resolved);
-          if (!entry.m_sProfile.IsEmpty())
-            resolved.m_hProfile = plResourceManager::LoadResource<plNetworkReplicationProfileResource>(entry.m_sProfile);
-        }
         break;
       }
     }
 
-    if (!m_ResolvedEntries[uiEntry].m_bResolved)
+    if (!resolved.m_bResolved)
     {
       plLog::Warning("PL Net: Could not resolve replicated property '{}[{}].{}' on '{}'; entry is disabled.",
         entry.m_sComponentType, entry.m_uiComponentIndex, entry.m_sProperty, GetOwner()->GetName());
+      continue;
     }
+
+    if (!entry.m_sProfile.IsEmpty())
+    {
+      // Initial state can be serialized before simulation starts. Resolve the profile once, before choosing
+      // an encoding or recipient, and never substitute the general fallback for a configured profile.
+      const auto handle = plResourceManager::LoadResource<plNetworkReplicationProfileResource>(entry.m_sProfile);
+      plResourceLock<plNetworkReplicationProfileResource> profile(handle, plResourceAcquireMode::BlockTillLoaded_NeverFail);
+      if (!profile.IsValid() || profile.GetAcquireResult() != plResourceAcquireResult::Final)
+      {
+        plLog::Warning("PL Net: Could not load replication profile '{}' for '{}.{}' on '{}'. This entry is disabled.",
+          entry.m_sProfile, entry.m_sComponentType, entry.m_sProperty, GetOwner()->GetName());
+        resolved.m_bResolved = false;
+        continue;
+      }
+      resolved.m_Profile = profile->GetDescriptor();
+      resolved.m_bHasProfile = true;
+    }
+    resolved.m_LastObserved = GetCurrentValue(resolved);
   }
 }
 
@@ -236,12 +239,22 @@ plVariant plNetworkedPropertiesComponent::GetCurrentValue(const ResolvedEntry& e
     return plVariant(tags);
   }
 
-  return plReflectionUtils::GetMemberPropertyValue(entry.m_pProperty, entry.m_pInstance);
+  // Sibling components may move when their manager compacts storage, or disappear while this binding survives.
+  if (entry.m_hComponent.IsInvalidated())
+    return plReflectionUtils::GetMemberPropertyValue(entry.m_pProperty, GetOwner());
+  const plComponent* pTarget = nullptr;
+  if (!GetWorld()->TryGetComponent(entry.m_hComponent, pTarget))
+    return plVariant();
+  return plReflectionUtils::GetMemberPropertyValue(entry.m_pProperty, pTarget);
 }
 
 plVariant plNetworkedPropertiesComponent::GetReplicatedValue(const ResolvedEntry& entry) const
 {
-  return entry.m_bInterpolating ? entry.m_InterpTarget : GetCurrentValue(entry);
+  if (!entry.m_bInterpolating)
+    return GetCurrentValue(entry);
+  if (!entry.m_hComponent.IsInvalidated() && !GetWorld()->IsValidComponent(entry.m_hComponent))
+    return plVariant();
+  return entry.m_InterpTarget;
 }
 
 void plNetworkedPropertiesComponent::WriteValue(
@@ -305,10 +318,18 @@ void plNetworkedPropertiesComponent::ApplyValue(ResolvedEntry& entry, const plVa
     return;
   }
 
+  void* pInstance = GetOwner();
+  if (!entry.m_hComponent.IsInvalidated())
+  {
+    plComponent* pTarget = nullptr;
+    if (!GetWorld()->TryGetComponent(entry.m_hComponent, pTarget))
+      return;
+    pInstance = pTarget;
+  }
   if (entry.m_pProperty->GetFlags().IsSet(plPropertyFlags::IsEnum))
-    plReflectionUtils::SetMemberPropertyValue(entry.m_pProperty, entry.m_pInstance, value.ConvertTo<plInt64>());
+    plReflectionUtils::SetMemberPropertyValue(entry.m_pProperty, pInstance, value.ConvertTo<plInt64>());
   else
-    plReflectionUtils::SetMemberPropertyValue(entry.m_pProperty, entry.m_pInstance, value);
+    plReflectionUtils::SetMemberPropertyValue(entry.m_pProperty, pInstance, value);
 }
 
 void plNetworkedPropertiesComponent::Update()
@@ -385,11 +406,9 @@ plNetworkReplicationProfileDescriptor plNetworkedPropertiesComponent::GetSetting
   settings.m_Encoding = m_Properties[uiEntry].m_Encoding;
   settings.m_uiPriority = m_Properties[uiEntry].m_uiPriority;
 
-  if (m_ResolvedEntries[uiEntry].m_hProfile.IsValid())
+  if (m_ResolvedEntries[uiEntry].m_bHasProfile)
   {
-    plResourceLock<plNetworkReplicationProfileResource> profile(
-      m_ResolvedEntries[uiEntry].m_hProfile, plResourceAcquireMode::AllowLoadingFallback_NeverFail);
-    settings = profile->GetDescriptor();
+    settings = m_ResolvedEntries[uiEntry].m_Profile;
     settings.m_fSendRate = plMath::Min(settings.m_fSendRate, m_fSendRate);
   }
   return settings;
@@ -476,6 +495,8 @@ void plNetworkedPropertiesComponent::NetworkRelayForClient(plNetworkMessage& in_
     if ((uiReceivedMask & PL_BIT(i)) == 0)
       continue;
 
+    if (!m_ResolvedEntries[i].m_bResolved)
+      break; // Without the configured encoding there is no way to locate the next value.
     const plVariant value = ReadValue(in_received, m_ResolvedEntries[i], GetSettings(i).m_Encoding);
     if (in_received.HasReadError() || !value.IsValid())
       break;
@@ -603,7 +624,7 @@ bool plNetworkedPropertiesComponent::ReplicatesOwnerTransform() const
 {
   for (const ResolvedEntry& resolved : m_ResolvedEntries)
   {
-    if (resolved.m_bResolved && resolved.m_Kind == ResolvedEntry::Kind::Member && resolved.m_pInstance == GetOwner())
+    if (resolved.m_bResolved && resolved.m_Kind == ResolvedEntry::Kind::Member && resolved.m_hComponent.IsInvalidated())
       return true;
   }
   return false;
