@@ -86,8 +86,9 @@ fields are exposed as `Networking.SetLobbyId`, `GetLobbyId`, `SetCreatePlatformL
 
 ## Scripts
 
-AngelScript, C# and Visual Script share the functions of the `Networking` class. A script receives
-the messages below when its object has a network component, for example a `NetworkedEventComponent`.
+AngelScript, C# and Visual Script share the functions of the `Networking` class. AngelScript calls them
+with the prefix `plNetworking::`. A script receives the messages below when its object has a network
+component, for example a `NetworkedEventComponent`.
 
 | Function | Where | What it does |
 | --- | --- | --- |
@@ -107,7 +108,7 @@ class Lobby : plAngelScriptClass
     void OnMsgNetworkScriptMessage(plMsgNetworkScriptMessage@ msg)
     {
         plString sName;
-        if (Networking::IsHost() && msg.Name == "PlayerName" && msg.TryGetString(sName))
+        if (plNetworking::IsHost() && msg.Name == "PlayerName" && msg.TryGetString(sName))
             plLog::Info("Player {} is called {}", msg.SenderClientID, sName);
     }
 
