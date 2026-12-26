@@ -61,6 +61,35 @@ void plNetworkPredictionManager::UnregisterComponent(plNetworkPredictedComponent
   m_Components.RemoveAndSwap(pComponent);
 }
 
+void plNetworkPredictionManager::ResetHistory(plNetworkPredictedComponent& component)
+{
+  component.m_PredictedFrames.Clear();
+  component.m_ServerInputBuffer.Clear();
+  component.m_LastServerInput = {};
+  component.m_LastServerState = {};
+  component.m_uiLastServerProcessedTick = 0;
+  component.m_uiServerWaitTicks = 0;
+  component.m_bHasServerInput = false;
+}
+
+void plNetworkPredictionManager::ResetObject(plUInt32 uiObjectID)
+{
+  for (auto* pComponent : m_Components)
+  {
+    const auto* pObject = m_pModule->FindOwningObject(pComponent);
+    if (pObject && pObject->m_uiNetworkID == uiObjectID)
+      ResetHistory(*pComponent);
+  }
+}
+
+void plNetworkPredictionManager::ResetSession()
+{
+  m_fAccumulator = 0.0f;
+  m_uiCurrentTick = 0;
+  for (auto* pComponent : m_Components)
+    ResetHistory(*pComponent);
+}
+
 void plNetworkPredictionManager::Update(float fDeltaTime)
 {
   if (!m_pModule || !m_pModule->GetPeer())
@@ -187,13 +216,8 @@ void plNetworkPredictionManager::HandlePredictedInput(plNetworkMessage& msg, con
   if (!pComponent || !pClient || (!m_pModule->IsServer() && !m_pModule->IsHost()))
     return;
 
-  plUInt32 uiOwner = m_pModule->GetObjectManager()->GetOwner(uiNetID);
-  if (uiOwner == 0)
-  {
-    const plUInt32 uiObjectNetID = m_pModule->GetObjectManager()->GetNetworkID(pComponent->GetOwner()->GetHandle());
-    uiOwner = m_pModule->GetObjectManager()->GetOwner(uiObjectNetID);
-  }
-  if (uiOwner != pClient->m_uiClientID)
+  // Component IDs encode a slot within their owning object. Resolve them exactly as local prediction does.
+  if (m_pModule->GetOwnerClientID(pComponent) != pClient->m_uiClientID)
     return;
 
   for (plUInt8 i = 0; i < uiCount; ++i)

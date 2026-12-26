@@ -405,6 +405,8 @@ void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
   }
 
   StopPeer();
+  if (!m_bDestroying)
+    m_PredictionManager.ResetSession();
   m_LevelManager.Shutdown();
   m_LevelManager.Initialize(this);
 

@@ -84,7 +84,8 @@ public:
     plUInt32 uiOwnerClientID = 0,
     plNetworkObjectRole::Enum authority = plNetworkObjectRole::OwnedAuthoritative);
 
-  /// @brief Spawn with parent object
+  /// @brief Spawn under a server-local parent. Remote instances start unparented at the world-space placement.
+  /// Subsequent movement of the parent requires transform replication on the spawned object.
   plUInt32 SpawnNetworkObject(
     const plHashedString& sPrefabGuid,
     const plTransform& localTransform,
