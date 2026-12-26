@@ -6,6 +6,8 @@ checks what they left behind: each wrote a .plNetCapture file and its JSON summa
 players. Exits non-zero, naming the step, if anything does not happen in time.
 
     python multiplayer_smoke.py --server <PlasmaServer> --player <Player> --project <project dir> --out <dir> [--port 27960]
+
+Without --server the Player runs the dedicated server (-headless -net.dedicated).
 """
 
 import argparse
@@ -56,7 +58,7 @@ def send(process, line):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--server", required=True)
+    parser.add_argument("--server")
     parser.add_argument("--player", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--out", required=True)
@@ -79,7 +81,8 @@ def main():
 
     try:
         server_files = files("srv")
-        server, log = start("srv", args.server, common + [
+        server_mode = [] if args.server else ["-headless", "-net.dedicated"]
+        server, log = start("srv", args.server or args.player, common + server_mode + [
             "-instance", "srv", "-net.host", str(args.port),
             "-statusfile", server_files["status"], "-net.profile", server_files["capture"]], out_dir)
         processes.append(("srv", server))

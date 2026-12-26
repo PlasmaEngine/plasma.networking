@@ -21,6 +21,7 @@
 namespace
 {
   plCommandLineOptionDoc opt_Host("network", "-net.host", "[port]", "Hosts a session on the main world once its scene is up: a server on a dedicated server, a listen server elsewhere.", "7777");
+  plCommandLineOptionBool opt_Dedicated("network", "-net.dedicated", "With -headless: makes this process a dedicated server without a local player, as PlasmaServer is.", false);
   plCommandLineOptionDoc opt_Connect("network", "-net.connect", "<address[:port]>", "Joins a session as a client. The process then loads no ServerOnly content.", "");
   plCommandLineOptionInt opt_MaxPlayers("network", "-net.maxplayers", "The connection limit of a session hosted with -net.host.", 0, 0, 4096);
   plCommandLineOptionBool opt_Public("network", "-net.public", "A host started with -net.host listens on every network. Without it a development build only accepts connections from this machine.", false);
@@ -41,6 +42,26 @@ namespace
       return {};
 
     return sValue;
+  }
+
+  /// -net.dedicated: gives a headless Player the application tag that PlasmaServer has. The engine and the scripts then
+  /// take it for a dedicated server.
+  void ApplyDedicatedOption()
+  {
+    if (!opt_Dedicated.GetOptionValue(plCommandLineOption::LogMode::AlwaysIfSpecified) || plGameApplicationBase::IsDedicatedServer())
+      return;
+
+    if (plGameApplicationBase::GetGameApplicationBaseInstance() == nullptr || !plGameApplicationBase::IsHeadless() ||
+        plNetworkCommandLine::GetMode() == plNetworkCommandLine::Mode::Connect)
+    {
+      plLog::Warning("-net.dedicated is ignored: it needs -headless and does not go together with -net.connect.");
+      return;
+    }
+
+    // plStartup keeps the pointer longer than this plugin is loaded, and the text of a hashed string is never freed
+    plHashedString sTag;
+    sTag.Assign("server");
+    plStartup::AddApplicationTag(sTag.GetData());
   }
 
   plWorld* GetMainWorld()
@@ -477,6 +498,8 @@ PL_BEGIN_SUBSYSTEM_DECLARATION(Network, NetworkCommandLine)
 
   ON_HIGHLEVELSYSTEMS_STARTUP
   {
+    ApplyDedicatedOption();
+
     // a joining client leaves server content out of every scene it loads, the first one included
     if (plNetworkCommandLine::GetMode() == plNetworkCommandLine::Mode::Connect)
       plRuntimeRole::SetProcessRoles(plRuntimeRole::Client);

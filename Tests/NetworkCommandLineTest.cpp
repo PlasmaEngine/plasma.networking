@@ -317,6 +317,19 @@ PL_CREATE_SIMPLE_TEST(Network, PlayScenario)
     PL_TEST_BOOL(!botLaunch.m_bWindowed);
     PL_TEST_INT(botLaunch.m_iWindowSlot, -1);
     PL_TEST_BOOL(HasArgument(botLaunch, "-headless"));
+
+    // an engine without PlasmaServer: the Player runs the same server
+    PL_TEST_BOOL(!HasArgument(server, "-net.dedicated"));
+    plPlayScenarioLaunch inPlayer = server;
+    plPlayScenario::RunServerInPlayer(inPlayer);
+    PL_TEST_STRING(inPlayer.m_sExecutable, "Player");
+    PL_TEST_BOOL(inPlayer.m_bIsServer);
+    PL_TEST_BOOL(!inPlayer.m_bWindowed);
+    PL_TEST_BOOL(HasArgument(inPlayer, "-headless"));
+    PL_TEST_BOOL(HasArgument(inPlayer, "-net.dedicated"));
+    PL_TEST_INT(inPlayer.m_Arguments.GetCount(), server.m_Arguments.GetCount() + 2);
+    PL_TEST_BOOL(HasArguments(inPlayer, "-net.host", "7790"));
+    PL_TEST_BOOL(HasArguments(inPlayer, "-statusfile", "C:/Temp/Scenario/Server.json"));
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Round trip")

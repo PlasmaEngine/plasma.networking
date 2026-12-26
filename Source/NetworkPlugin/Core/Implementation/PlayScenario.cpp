@@ -208,6 +208,15 @@ void plPlayScenario::SplitArguments(plStringView sArguments, plDynamicArray<plSt
     inout_arguments.PushBack(sCurrent);
 }
 
+void plPlayScenario::RunServerInPlayer(plPlayScenarioLaunch& inout_launch)
+{
+  PL_ASSERT_DEV(inout_launch.m_Role == plPlayScenarioRole::DedicatedServer, "Only a dedicated server can move to the Player.");
+
+  inout_launch.m_sExecutable = "Player";
+  inout_launch.m_Arguments.PushBack("-headless");
+  inout_launch.m_Arguments.PushBack("-net.dedicated");
+}
+
 plResult plPlayScenario::BuildLaunches(const plPlayScenarioDesc& desc, const plPlayScenarioLaunchContext& context, plDynamicArray<plPlayScenarioLaunch>& out_launches, plStringBuilder& out_sProblem)
 {
   out_launches.Clear();

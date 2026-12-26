@@ -15,7 +15,8 @@ class plDocument;
 /// \brief Plays the open scene with a Play Scenario: a server and clients in separate processes.
 ///
 /// Start() exports the scene once, then starts the server (PlasmaServer or a listen-server Player) and waits until its
-/// status file says it listens before it starts the clients. Windowed instances are tiled over the scenario's monitor.
+/// status file says it listens before it starts the clients. An engine without PlasmaServer runs the dedicated server in
+/// a headless Player. Windowed instances are tiled over the scenario's monitor.
 /// All processes belong to one process group, so none outlives the editor, even when it crashes. Every instance writes a
 /// status file (-statusfile) that the instance strip shows (state, players, ping), and its console output goes to the
 /// editor's log with the instance's name in front. An instance that exits on its own is reported, the others keep
@@ -141,6 +142,17 @@ private:
   void Broadcast();
   void Tick();
   void Launch(Instance& ref_instance);
+
+  /// \brief The absolute path of an engine program ("Player", "PlasmaServer"); empty when this engine does not have it.
+  static plString FindProgram(plStringView sName);
+
+  /// \brief Fails, with the reason in plain words, when a program the scenario needs is missing. out_bServerInPlayer: the
+  /// engine has no PlasmaServer, so the Player runs the dedicated server.
+  static plResult CheckPrograms(const plPlayScenarioDesc& desc, bool& out_bServerInPlayer, plStringBuilder& out_sProblem);
+
+  /// Clients that still wait for the server are not started any more.
+  void GiveUpWaitingClients();
+
   void ReadStatus(Instance& ref_instance);
   void FlushLog();
   plResult WriteWindowConfig(const Instance& instance, plUInt32 uiWindowCount, plStringBuilder& out_sFile) const;

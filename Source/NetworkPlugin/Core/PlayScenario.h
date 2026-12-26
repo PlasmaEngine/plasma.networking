@@ -13,7 +13,7 @@ struct plPlayScenarioRole
 
   enum Enum : plUInt8
   {
-    DedicatedServer, ///< PlasmaServer: no window, no player.
+    DedicatedServer, ///< PlasmaServer, or a headless Player where it is missing: no window, no player.
     ListenServer,    ///< A windowed Player that hosts and plays.
     Client,          ///< A windowed Player that joins.
     HeadlessClient,  ///< Player -headless that joins: a bot or load client without a window.
@@ -127,7 +127,7 @@ struct PL_NETWORKPLUGIN_DLL plPlayScenarioLaunchContext
   plString m_sProjectDirectory;
   plString m_sScene;           ///< As Player's -scene takes it.
   plString m_sStatusDirectory; ///< Each process writes <name>.json there.
-  plDynamicArray<plString> m_CommonArguments; ///< Appended to every process (-profile, -renderer, ...).
+  plDynamicArray<plString> m_CommonArguments; ///< Appended to every process (-profile, ...).
 };
 
 /// \brief Turns a scenario into the command lines of its processes, server first. Used by the editor and by tests.
@@ -138,4 +138,8 @@ public:
 
   /// \brief Splits extra arguments at spaces; double quotes keep spaces in one argument.
   static void SplitArguments(plStringView sArguments, plDynamicArray<plString>& inout_arguments);
+
+  /// \brief Lets the Player run a dedicated server's process, for an engine that has no PlasmaServer. It opens no window
+  /// and uses no GPU either.
+  static void RunServerInPlayer(plPlayScenarioLaunch& inout_launch);
 };
