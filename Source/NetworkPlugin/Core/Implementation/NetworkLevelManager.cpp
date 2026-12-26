@@ -24,6 +24,7 @@ void plNetworkLevelManager::Initialize(plNetworkWorldModule* pNetworkModule)
 void plNetworkLevelManager::Shutdown()
 {
   m_State = plNetworkLevelState::None;
+  m_bAwaitingAllLoaded = false;
   m_sCurrentLevelPath.Clear();
   m_uiLoadGeneration = 0;
   m_PendingClients.Clear();
@@ -41,11 +42,19 @@ void plNetworkLevelManager::Update(float fDeltaSeconds)
   if (!(m_pNetworkModule->IsServer() || m_pNetworkModule->IsHost()))
     return;
 
+  if (m_bAwaitingAllLoaded && m_PendingClients.IsEmpty())
+  {
+    m_bAwaitingAllLoaded = false;
+    plMsgNetworkAllClientsLoaded msg;
+    m_pNetworkModule->BroadcastToNetworkComponents(msg);
+    return;
+  }
+
   if (m_State != plNetworkLevelState::Loading)
     return;
 
   // Check timeout
-  if (m_fTimeoutSeconds > 0.0f)
+  if (!m_PendingClients.IsEmpty() && m_fTimeoutSeconds > 0.0f)
   {
     m_fTimeoutAccumulator += fDeltaSeconds;
     if (m_fTimeoutAccumulator >= m_fTimeoutSeconds)
@@ -53,16 +62,11 @@ void plNetworkLevelManager::Update(float fDeltaSeconds)
       plLog::Warning("PL Net LevelManager: Timeout waiting for clients to load level '{}'. {} client(s) still pending.",
         m_sCurrentLevelPath, m_PendingClients.GetCount());
 
-      // Treat timed-out clients as loaded (move remaining to loaded) and proceed
-      m_PendingClients.Clear();
-
-      {
-        plMsgNetworkAllClientsLoaded msg;
-        m_pNetworkModule->BroadcastToNetworkComponents(msg);
-      }
-
+      // Leave slow clients pending. Their eventual acknowledgement follows the late-join resync path.
+      m_bAwaitingAllLoaded = true;
       m_State = plNetworkLevelState::Ready;
       BroadcastLevelStart();
+      return;
     }
   }
 
@@ -99,6 +103,7 @@ void plNetworkLevelManager::RequestLevelLoad(const plString& sLevelPath, float f
 
   m_sCurrentLevelPath = sLevelPath;
   ++m_uiLoadGeneration;
+  m_bAwaitingAllLoaded = false;
   m_fTimeoutSeconds = fTimeoutSeconds;
   m_fTimeoutAccumulator = 0.0f;
   m_State = plNetworkLevelState::Loading;
@@ -291,12 +296,18 @@ void plNetworkLevelManager::BroadcastLevelStart()
   if (!pPeer)
     return;
 
+  if (m_PendingClients.IsEmpty())
   {
     plNetworkMessage msg = pPeer->BeginSendMessage();
     msg.WriteUInt8(static_cast<plUInt8>(plNetworkMessageIDs::LevelStart));
     msg.WriteUInt64(m_uiLoadGeneration);
     msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
     m_pNetworkModule->SendToConnectedClients(msg).IgnoreResult();
+  }
+  else
+  {
+    for (plUInt32 uiClientID : m_LoadedClients)
+      SendLevelStartToClient(uiClientID);
   }
 
   plLog::Dev("PL Net LevelManager: Broadcast LevelStart.");
