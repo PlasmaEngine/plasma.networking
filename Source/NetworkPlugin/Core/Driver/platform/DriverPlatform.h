@@ -48,7 +48,9 @@ public:
   void SendMessages(plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message, plNetworkConnection target) override;
   void SendMessages(plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message, plDynamicArray<plNetworkConnection> target) override;
 
+  /// Payload bytes accepted by the transport. The provider does not expose relay framing or retransmissions.
   plNetworkStats GetStats() const override;
+  /// Per-connection totals for the profiler. Closed or unknown connections return zero.
   plNetworkStats GetStats(plNetworkConnection target) const override;
 
   /// The signed-in local user (GetLocalUserAddress).
@@ -74,7 +76,13 @@ private:
   plUInt32 GetOrAllocateConnection(const plPlatformUserId& user);
   void RemoveConnection(plUInt32 uiConnectionID);
   const plPlatformUserId* FindUser(plUInt32 uiConnectionID) const;
-  void SendToUser(const plPlatformUserId& user, plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message);
+  void SendToUser(plUInt32 uiConnectionID, plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message);
+
+  struct Connection
+  {
+    plPlatformUserId m_User;
+    plNetworkStats m_Stats;
+  };
 
   plNetworkConfig m_Config;
   plNetworkPeer* m_pNetworkPeer = nullptr;
@@ -85,7 +93,7 @@ private:
   plPlatformUserId m_ServerUser; ///< Client side: who Connect() dialled.
   plUInt32 m_uiNextConnectionID = 1;
   plMap<plUInt64, plUInt32> m_UserToConnection; ///< plPlatformUserId::m_uiHash -> connection id
-  plMap<plUInt32, plPlatformUserId> m_ConnectionToUser;
+  plMap<plUInt32, Connection> m_Connections;
 
   plUInt64 m_uiMessagesSent = 0;
   plUInt64 m_uiMessagesReceived = 0;

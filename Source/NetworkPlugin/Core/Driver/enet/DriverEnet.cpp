@@ -386,10 +386,11 @@ plNetworkStats plDriverEnet::GetStats() const
 plNetworkStats plDriverEnet::GetStats(plNetworkConnection target) const
 {
   plNetworkStats stats;
-  ENetPeer* peer = m_pEnetPeer;
+  ENetPeer* peer = target.m_uiConnectionID == 0 ? m_pEnetPeer : nullptr;
   if (!peer)
     m_PeerMap.TryGetValue(target.m_uiConnectionID, peer);
-  if (!peer && m_pEnetHost && m_pEnetHost->peerCount > 0)
+  // Only the untargeted query uses id 0 on a listener. A retired connection must not inherit another peer's counters.
+  if (!peer && target.m_uiConnectionID == 0 && m_pEnetHost && m_pEnetHost->peerCount > 0)
     peer = m_pEnetHost->peers;
   if (peer)
   {

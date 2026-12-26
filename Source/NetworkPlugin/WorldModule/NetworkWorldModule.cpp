@@ -192,7 +192,7 @@ void plNetworkWorldModule::LogInfo()
       plFormatString sbPacketSentTotalStr(sbPacketSentTotal);
 
       plStringBuilder sbPacketLostTotal;
-      sbPacketLostTotal.SetFormat("Total Packets Sent: {0}", stats.m_uiTotalPacketsLost);
+      sbPacketLostTotal.SetFormat("Total Packets Lost: {0}", stats.m_uiTotalPacketsLost);
       plFormatString sbPacketLostTotalStr(sbPacketLostTotal);
 
       plStringBuilder sbBytesSentTotal;
@@ -200,7 +200,7 @@ void plNetworkWorldModule::LogInfo()
       plFormatString sbBytesTotalStr(sbBytesSentTotal);
 
       plStringBuilder sbBytesReceivedTotal;
-      sbBytesReceivedTotal.SetFormat("Total Bytes Sent: {0}", stats.m_uiTotalBytesReceived);
+      sbBytesReceivedTotal.SetFormat("Total Bytes Received: {0}", stats.m_uiTotalBytesReceived);
       plFormatString sbBytesReceivedTotalStr(sbBytesReceivedTotal);
 
       plDebugRenderer::DrawInfoText(pWorld, plDebugTextPlacement::BottomLeft, "Network", "Network Role: Client", plColor::White);
