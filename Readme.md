@@ -84,6 +84,54 @@ pSession->JoinSession(config);
 fields are exposed as `Networking.SetLobbyId`, `GetLobbyId`, `SetCreatePlatformLobby`,
 `SetDriverType("ENet"|"Platform"|<registered name>)` and `IsJoiningLobby`.
 
+## Scripts
+
+AngelScript, C# and Visual Script share the functions of the `Networking` class. A script receives
+the messages below when its object has a network component, for example a `NetworkedEventComponent`.
+
+| Function | Where | What it does |
+| --- | --- | --- |
+| `SendToServer(Name, Value)` | client, host | Sends a named value to the server. |
+| `SendToClient(ClientID, Name, Value)`, `SendToAllClients(Name, Value)` | server, host | Sends to one client, or to all of them and the host's own player. |
+| `SetReady(Ready)` | client, host | Sets the local player's ready state and tells the server. |
+| `IsPlayerReady(ClientID)`, `AreAllPlayersReady()` | server, host | What the players set. A client only knows its own state. |
+| `RegisterNetworkPrefab(Prefab)` | everywhere | Allows a prefab to be spawned. Every peer registers the same prefabs under the same names. |
+| `SpawnNetworkObject(Prefab, Transform, OwnerClientID)`, `DespawnNetworkObject(NetworkID)` | server, host | Creates and removes an object on every peer. |
+| `GetOwnerClientID(Object)` | everywhere | The player a spawned object belongs to. |
+| `GetLastDisconnectReason()` | everywhere | Why the last session ended. |
+| `SetScriptMessageLimit(MaxPerSecond)` | server, host | How many messages one client may send per second, 120 by default. |
+
+```angelscript
+class Lobby : plAngelScriptClass
+{
+    void OnMsgNetworkScriptMessage(plMsgNetworkScriptMessage@ msg)
+    {
+        plString sName;
+        if (Networking::IsHost() && msg.Name == "PlayerName" && msg.TryGetString(sName))
+            plLog::Info("Player {} is called {}", msg.SenderClientID, sName);
+    }
+
+    void OnMsgNetworkPlayerLeft(plMsgNetworkPlayerLeft@ msg)
+    {
+        plLog::Info("Player {} left", msg.ClientID);
+    }
+}
+```
+
+- A message is a name of up to 64 bytes and one value: a bool, a number, a `plVec3` or a text of up to
+  1024 bytes. Messages arrive reliably and in order. The send functions return false when nothing is sent.
+- `SenderClientID` comes from the connection, so a client can't pretend to be another one. The server
+  still has to check the value itself: a modified game can send any name and any value.
+- The server drops what a client sends beyond the limit, and disconnects a client that keeps sending
+  malformed messages.
+- `plMsgNetworkPlayerJoined`, `plMsgNetworkPlayerLeft` and `plMsgNetworkAllPlayersReady` are sent on
+  the server and host only. A host that wants its clients to know the players tells them.
+- The reasons are `ClientQuit`, `ServerShutdown`, `Kicked`, `RateLimited`, `Timeout` (also when no server
+  answered), `VersionMismatch` and `ServerFull`.
+
+Messages and ready states need this version of the package on both sides. An older peer drops them; the
+protocol version did not change.
+
 ## Network drivers
 
 A peer runs on one driver, picked by name from `plNetworkDriverRegistry`. `ENet` and `Platform` are

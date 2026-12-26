@@ -454,6 +454,13 @@ void plNetworkRpcManager::HandleRpcMessage(plNetworkMessage& msg, plUInt32 uiSen
   if (msg.HasReadError())
     return;
 
+  // No component has NetID 0: these calls are for the session itself.
+  if (componentNetID == 0)
+  {
+    m_pNetworkModule->GetSession()->HandleSessionCall(msg, rpcID, uiSenderClientID);
+    return;
+  }
+
   // A call from the server for a component that has not started yet (a fresh spawn) runs once it starts, and calls
   // behind it wait with it. Components register their RPCs when they start, so this comes before the RPC lookup.
   plNetworkComponent* pComponent = m_pNetworkModule->FindNetworkComponent(componentNetID);

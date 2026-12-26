@@ -231,4 +231,14 @@ public:
 
   /// @brief Whether this client slot is reserved for reconnection
   bool m_bReservedForReconnect = false;
+
+  //////////////////////////////////////////////////////////////////////////
+  // Script Messages
+  //////////////////////////////////////////////////////////////////////////
+
+  /// @brief Start of the second in which script messages and ready changes of this client are counted
+  plTime m_SessionCallWindowStart;
+
+  /// @brief Script messages and ready changes received from this client since m_SessionCallWindowStart
+  plUInt32 m_uiSessionCallsInWindow = 0;
 };

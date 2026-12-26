@@ -3,6 +3,8 @@
 #include <NetworkPlugin/NetworkPluginDLL.h>
 #include <NetworkPlugin/Core/NetworkTypes.h>
 #include <NetworkPlugin/Core/NetworkClient.h>
+#include <NetworkPlugin/Core/NetworkMessage.h>
+#include <NetworkPlugin/Core/NetworkMessages.h>
 
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/Types/RefCounted.h>
@@ -116,7 +118,7 @@ public:
   //////////////////////////////////////////////////////////////////////////
 
   /// @brief Set the ready state for a player (host tracks this)
-  /// On a client, this sends the ready state to the server.
+  /// On a connected client, setting the local player's state also sends it to the server.
   void SetReady(plUInt32 uiClientID, bool bReady);
 
   /// @brief Convenience: set the local player's ready state
@@ -143,8 +145,44 @@ public:
   bool StartGame(const plString& sLevelPath = plString());
 
   //////////////////////////////////////////////////////////////////////////
+  // Script Messages
+  //////////////////////////////////////////////////////////////////////////
+
+  /// Longest name of a script message, in bytes.
+  static constexpr plUInt32 MaxScriptMessageNameLength = 64;
+
+  /// Longest text a script message carries as its value, in bytes.
+  static constexpr plUInt32 MaxScriptMessageTextLength = 1024;
+
+  /// @brief Sends a named value to the server, reliably and in order.
+  ///
+  /// The receiver gets it as plMsgNetworkScriptMessage on every object with a network component. The value is a bool, a
+  /// number, a plVec3 or a text. Returns false and sends nothing without a connection or with an invalid name or value.
+  /// What a host sends to itself is delivered in its next network update.
+  bool SendScriptMessageToServer(plStringView sName, const plVariant& value);
+
+  /// @brief Server only: sends a named value to one client, see SendScriptMessageToServer.
+  bool SendScriptMessageToClient(plUInt32 uiClientID, plStringView sName, const plVariant& value);
+
+  /// @brief Server only: sends a named value to every client and to a host itself, see SendScriptMessageToServer.
+  bool SendScriptMessageToAllClients(plStringView sName, const plVariant& value);
+
+  /// @brief Script messages and ready changes the server takes from one client per second (0 = no limit). It drops the rest.
+  void SetScriptMessageLimit(plUInt32 uiMaxPerSecond) { m_uiScriptMessageLimit = uiMaxPerSecond; }
+  PL_NODISCARD plUInt32 GetScriptMessageLimit() const { return m_uiScriptMessageLimit; }
+
+  //////////////////////////////////////////////////////////////////////////
   // Internal - called by NetworkWorldModule
   //////////////////////////////////////////////////////////////////////////
+
+  /// @brief Handles an RPC frame addressed to the session itself. The sender's ID comes from its connection.
+  void HandleSessionCall(plNetworkMessage& msg, plUInt32 uiCallID, plUInt32 uiSenderClientID);
+
+  /// @brief Delivers the script messages this peer sent to itself
+  void DeliverLocalScriptMessages();
+
+  /// @brief Forgets the ready states and undelivered messages of the session that ended
+  void OnSessionEnded();
 
   /// @brief Notify session that a client connected
   void OnClientConnected(plUInt32 uiClientID);
@@ -166,6 +204,14 @@ private:
   void LeavePlatformLobby();
   plString BuildLocalSessionAddress() const;
   plSharedPtr<Liveness> GetLiveness();
+
+  /// @brief An RPC frame for the session, with the arguments in the RPC format
+  plNetworkMessage MakeSessionCall(plUInt32 uiCallID, plArrayPtr<const plVariant> arguments) const;
+
+  /// @brief Server side: counts a call of this client; false when it is over the limit
+  bool CountSessionCall(plUInt32 uiClientID);
+
+  void QueueLocalScriptMessage(plStringView sName, const plVariant& value);
 
   plNetworkWorldModule* m_pNetworkModule = nullptr;
 
@@ -191,4 +237,9 @@ private:
   /// @brief Id of the outstanding lobby Create/Join; stale completions are ignored
   plUInt64 m_uiLobbyOperationId = 0;
   plSharedPtr<Liveness> m_pLiveness;
+
+  plUInt32 m_uiScriptMessageLimit = 120;
+
+  /// @brief Script messages this peer sent to itself, delivered in the next network update
+  plDynamicArray<plMsgNetworkScriptMessage> m_LocalScriptMessages;
 };

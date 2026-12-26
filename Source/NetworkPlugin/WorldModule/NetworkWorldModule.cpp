@@ -358,7 +358,10 @@ void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
     reason = plNetworkDisconnectReason::ServerShutdown;
 
   plLog::Dev("Stopping Network (reason: {})", static_cast<plUInt8>(reason));
-  m_LastDisconnectReason = reason;
+
+  // Without a running session there is nothing to end, and the last one keeps its reason.
+  if (m_Role != plNetworkRoleEnum::Undefined)
+    m_LastDisconnectReason = reason;
 
   // Every admitted client, or the server, learns why; the peer sends it before the connections close.
   if (m_pPeer && m_Role == plNetworkRoleEnum::Client)
@@ -412,6 +415,8 @@ void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
   m_ObjectManager.ResetSession(!m_bDestroying);
   m_NetworkTime.Initialize(this);
   m_ReplicationAccumulator = plTime::MakeZero();
+  if (m_Role != plNetworkRoleEnum::Undefined)
+    m_Session.OnSessionEnded();
 
   m_HeldMessages.Clear();
   m_HeldReady.Clear();
@@ -553,6 +558,7 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
 
   // What arrived before its component started is applied ahead of anything newer.
   ReleaseHeldMessages();
+  m_Session.DeliverLocalScriptMessages();
 
   // Drain incoming events every frame so ENet can flush/receive without tick aliasing.
   plNetworkEvent event;

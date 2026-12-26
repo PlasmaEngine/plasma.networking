@@ -188,6 +188,8 @@ public:
   void HandleRpcMessage(plNetworkMessage& msg, plUInt32 uiSenderClientID);
 
 private:
+  friend class plNetworkSession; ///< Writes and reads the arguments of its own calls in the RPC format.
+
   /// @brief Generate unique RPC ID from component type and function name
   plUInt32 GenerateRpcID(const plRTTI* pComponentType, plStringView sFunctionName);
 

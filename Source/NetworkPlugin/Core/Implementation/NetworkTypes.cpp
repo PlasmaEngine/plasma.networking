@@ -78,6 +78,11 @@ PL_END_DYNAMIC_REFLECTED_TYPE;
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plNetworkStats, 1, plRTTIDefaultAllocator<plNetworkStats>)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
+PL_BEGIN_STATIC_REFLECTED_ENUM(plNetworkDisconnectReason, 1)
+  PL_ENUM_CONSTANTS(plNetworkDisconnectReason::Unknown, plNetworkDisconnectReason::ClientQuit, plNetworkDisconnectReason::ServerShutdown, plNetworkDisconnectReason::Kicked, plNetworkDisconnectReason::Timeout)
+  PL_ENUM_CONSTANTS(plNetworkDisconnectReason::VersionMismatch, plNetworkDisconnectReason::AuthenticationFailed, plNetworkDisconnectReason::ServerFull, plNetworkDisconnectReason::RateLimited, plNetworkDisconnectReason::Banned)
+PL_END_STATIC_REFLECTED_ENUM;
+
 PL_BEGIN_STATIC_REFLECTED_ENUM(plNetworkMessageIDs, 1)
   PL_ENUM_CONSTANTS(plNetworkMessageIDs::Undefined, plNetworkMessageIDs::Handshake, plNetworkMessageIDs::HandshakeReply, plNetworkMessageIDs::ObjectReplicate)
   PL_ENUM_CONSTANTS(plNetworkMessageIDs::ObjectReplicatePart, plNetworkMessageIDs::ObjectSpawn, plNetworkMessageIDs::ObjectSpawnPart, plNetworkMessageIDs::ObjectDespawn, plNetworkMessageIDs::ObjectRole, plNetworkMessageIDs::ObjectRpc)

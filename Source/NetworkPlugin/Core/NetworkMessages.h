@@ -119,6 +119,26 @@ struct PL_NETWORKPLUGIN_DLL plMsgNetworkedEvent : public plEventMessage
   bool TryGetParam2Vec3(plVec3& out_vValue) const;
 };
 
+/// @brief Sent when a message arrives that a peer sent with Networking.SendToServer, SendToClient or SendToAllClients.
+struct PL_NETWORKPLUGIN_DLL plMsgNetworkScriptMessage : public plMessage
+{
+  PL_DECLARE_MESSAGE_TYPE(plMsgNetworkScriptMessage, plMessage);
+
+  plUInt32 m_uiSenderClientID = 0; ///< Taken from the connection. The server's client ID for everything the server sent.
+  plString m_sName;
+  plVariant m_Value;
+
+  plInt32 GetValueType() const;
+
+  bool TryGetBool(bool& out_bValue) const;
+  bool TryGetInt(plInt32& out_iValue) const;
+  bool TryGetUInt(plUInt32& out_uiValue) const;
+  bool TryGetFloat(float& out_fValue) const;
+  bool TryGetDouble(double& out_fValue) const;
+  bool TryGetString(plString& out_sValue) const;
+  bool TryGetVec3(plVec3& out_vValue) const;
+};
+
 //////////////////////////////////////////////////////////////////////////
 // Object Manager Messages
 //////////////////////////////////////////////////////////////////////////
