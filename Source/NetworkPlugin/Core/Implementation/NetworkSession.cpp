@@ -14,6 +14,75 @@ namespace
 {
   constexpr const char* s_szLobbyAddressKey = "session_address";
   constexpr const char* s_szLobbyDriverKey = "session_driver";
+
+  // The RPC IDs of the calls that are addressed to the session. They are part of the wire format.
+  constexpr plUInt32 s_uiSessionCallScriptMessage = 1;
+  constexpr plUInt32 s_uiSessionCallReady = 2;
+
+  bool IsValidScriptMessageName(plStringView sName)
+  {
+    return !sName.IsEmpty() && sName.GetElementCount() <= plNetworkSession::MaxScriptMessageNameLength &&
+           plUnicodeUtils::ValidateUtf8(sName.GetStartPointer(), sName.GetEndPointer());
+  }
+
+  bool IsValidScriptMessageValue(const plVariant& value)
+  {
+    switch (value.GetType())
+    {
+      case plVariantType::Bool:
+      case plVariantType::Int8:
+      case plVariantType::UInt8:
+      case plVariantType::Int16:
+      case plVariantType::UInt16:
+      case plVariantType::Int32:
+      case plVariantType::UInt32:
+      case plVariantType::Int64:
+      case plVariantType::UInt64:
+        return true;
+
+      case plVariantType::Float:
+        return plMath::IsFinite(value.Get<float>());
+
+      case plVariantType::Double:
+        return plMath::IsFinite(value.Get<double>());
+
+      case plVariantType::Vector3:
+        return value.Get<plVec3>().IsValid();
+
+      case plVariantType::String:
+      {
+        const plString& sText = value.Get<plString>();
+        return sText.GetElementCount() <= plNetworkSession::MaxScriptMessageTextLength &&
+               plUnicodeUtils::ValidateUtf8(sText.GetData(), sText.GetData() + sText.GetElementCount());
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  /// Checks what a script wants to send. Every kind of text is sent as a string.
+  bool PrepareScriptMessage(plStringView sName, const plVariant& value, plVariant& out_value)
+  {
+    out_value = value;
+    if (value.IsA<plStringView>() || value.IsA<plHashedString>())
+      out_value = value.ConvertTo<plString>();
+
+    if (!IsValidScriptMessageName(sName))
+    {
+      plLog::Warning("PL Net Session: Not sending a script message: its name needs 1 to {} bytes of text", plNetworkSession::MaxScriptMessageNameLength);
+      return false;
+    }
+
+    if (!IsValidScriptMessageValue(out_value))
+    {
+      plLog::Warning("PL Net Session: Not sending script message '{}': its value has to be a bool, a finite number or vector, or up to {} bytes of text",
+        sName, plNetworkSession::MaxScriptMessageTextLength);
+      return false;
+    }
+
+    return true;
+  }
 } // namespace
 
 plNetworkSession::plNetworkSession()
@@ -444,6 +513,12 @@ void plNetworkSession::SetReady(plUInt32 uiClientID, bool bReady)
 
   plLog::Dev("PL Net Session: Client {} ready state = {}.", uiClientID, bReady);
 
+  if (m_pNetworkModule && m_pNetworkModule->IsClient() && m_pNetworkModule->IsConnected() && uiClientID == m_pNetworkModule->GetLocalClientID())
+  {
+    const plVariant arguments[] = {bReady};
+    m_pNetworkModule->GetPeer()->SendToServer(MakeSessionCall(s_uiSessionCallReady, arguments)).IgnoreResult();
+  }
+
   // Check if all players are now ready
   if (bReady && AreAllPlayersReady())
   {
@@ -526,6 +601,188 @@ bool plNetworkSession::StartGame(const plString& sLevelPath)
   plLog::Info("PL Net Session: Game starting. Loading level: '{}'",
     sLevelPath.IsEmpty() ? "<none>" : sLevelPath.GetData());
   return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Script Messages
+//////////////////////////////////////////////////////////////////////////
+
+bool plNetworkSession::SendScriptMessageToServer(plStringView sName, const plVariant& value)
+{
+  plVariant prepared;
+  if (!m_pNetworkModule || !m_pNetworkModule->IsConnected() || !PrepareScriptMessage(sName, value, prepared))
+    return false;
+
+  if (!m_pNetworkModule->IsClient())
+  {
+    QueueLocalScriptMessage(sName, prepared);
+    return true;
+  }
+
+  const plVariant arguments[] = {plString(sName), prepared};
+  return m_pNetworkModule->GetPeer()->SendToServer(MakeSessionCall(s_uiSessionCallScriptMessage, arguments)).Succeeded();
+}
+
+bool plNetworkSession::SendScriptMessageToClient(plUInt32 uiClientID, plStringView sName, const plVariant& value)
+{
+  plVariant prepared;
+  if (!m_pNetworkModule || !m_pNetworkModule->IsConnected() || !IsSessionLeader() || !PrepareScriptMessage(sName, value, prepared))
+    return false;
+
+  if (m_pNetworkModule->IsHost() && uiClientID == m_pNetworkModule->GetLocalClientID())
+  {
+    QueueLocalScriptMessage(sName, prepared);
+    return true;
+  }
+
+  const plVariant arguments[] = {plString(sName), prepared};
+  return m_pNetworkModule->SendToClient(MakeSessionCall(s_uiSessionCallScriptMessage, arguments), uiClientID).Succeeded();
+}
+
+bool plNetworkSession::SendScriptMessageToAllClients(plStringView sName, const plVariant& value)
+{
+  plVariant prepared;
+  if (!m_pNetworkModule || !m_pNetworkModule->IsConnected() || !IsSessionLeader() || !PrepareScriptMessage(sName, value, prepared))
+    return false;
+
+  const plVariant arguments[] = {plString(sName), prepared};
+  if (m_pNetworkModule->SendToConnectedClients(MakeSessionCall(s_uiSessionCallScriptMessage, arguments)).Failed())
+    return false;
+
+  if (m_pNetworkModule->IsHost())
+    QueueLocalScriptMessage(sName, prepared);
+
+  return true;
+}
+
+plNetworkMessage plNetworkSession::MakeSessionCall(plUInt32 uiCallID, plArrayPtr<const plVariant> arguments) const
+{
+  plNetworkMessage msg = m_pNetworkModule->GetPeer()->BeginSendMessage();
+  msg.WriteUInt8(plNetworkMessageIDs::ObjectRpc);
+  msg.WriteUInt32(uiCallID);
+  msg.WriteUInt32(0); // the session, not a component
+
+  msg.WriteUInt8(static_cast<plUInt8>(arguments.GetCount()));
+  for (const plVariant& argument : arguments)
+    m_pNetworkModule->GetRpcManager()->WriteVariant(msg, argument);
+
+  msg.SetChannelType(plNetworkChannelTypeEnum::ReliableOrdered);
+  return msg;
+}
+
+bool plNetworkSession::CountSessionCall(plUInt32 uiClientID)
+{
+  plNetworkClient* pClient = m_pNetworkModule->GetClient(uiClientID);
+  if (pClient == nullptr)
+    return false;
+
+  const plTime now = plNetworkClock::Now();
+  if ((now - pClient->m_SessionCallWindowStart).GetSeconds() >= 1.0)
+  {
+    pClient->m_SessionCallWindowStart = now;
+    pClient->m_uiSessionCallsInWindow = 0;
+  }
+
+  ++pClient->m_uiSessionCallsInWindow;
+  if (m_uiScriptMessageLimit == 0 || pClient->m_uiSessionCallsInWindow <= m_uiScriptMessageLimit)
+    return true;
+
+  if (pClient->m_uiSessionCallsInWindow == m_uiScriptMessageLimit + 1)
+    plLog::Warning("PL Net Session: Client {} sent more than {} script messages in a second, the rest is dropped", uiClientID, m_uiScriptMessageLimit);
+
+  return false;
+}
+
+void plNetworkSession::HandleSessionCall(plNetworkMessage& msg, plUInt32 uiCallID, plUInt32 uiSenderClientID)
+{
+  if (!m_pNetworkModule)
+    return;
+
+  // A client takes calls from its server only, and the server counts what every client sends before it reads it.
+  const bool bClient = m_pNetworkModule->IsClient();
+  if (bClient ? uiSenderClientID != m_pNetworkModule->GetServerClientID() : !CountSessionCall(uiSenderClientID))
+    return;
+
+  // Both calls carry a fixed number of arguments. A call this version does not know is dropped.
+  plUInt8 uiExpectedArguments = 0;
+  if (uiCallID == s_uiSessionCallScriptMessage)
+    uiExpectedArguments = 2;
+  else if (uiCallID == s_uiSessionCallReady && !bClient)
+    uiExpectedArguments = 1;
+  else
+    return;
+
+  if (msg.ReadUInt8() != uiExpectedArguments)
+  {
+    msg.MarkReadError();
+    return;
+  }
+
+  plVariant arguments[2];
+  for (plUInt32 i = 0; i < uiExpectedArguments && !msg.HasReadError(); ++i)
+  {
+    bool bTypeMatches = false;
+    arguments[i] = m_pNetworkModule->GetRpcManager()->ReadVariant(msg, nullptr, bTypeMatches);
+  }
+
+  if (msg.HasReadError() || msg.GetRemainingBytes() != 0)
+  {
+    msg.MarkReadError();
+    return;
+  }
+
+  if (uiCallID == s_uiSessionCallReady)
+  {
+    if (!arguments[0].IsA<bool>())
+    {
+      msg.MarkReadError();
+      return;
+    }
+
+    const bool bReady = arguments[0].Get<bool>();
+    if (m_PlayerList.Contains(uiSenderClientID) && IsPlayerReady(uiSenderClientID) != bReady)
+      SetReady(uiSenderClientID, bReady);
+    return;
+  }
+
+  if (!arguments[0].IsA<plString>() || !IsValidScriptMessageName(arguments[0].Get<plString>()) || !IsValidScriptMessageValue(arguments[1]))
+  {
+    msg.MarkReadError();
+    return;
+  }
+
+  plMsgNetworkScriptMessage scriptMessage;
+  scriptMessage.m_uiSenderClientID = uiSenderClientID;
+  scriptMessage.m_sName = arguments[0].Get<plString>();
+  scriptMessage.m_Value = arguments[1];
+  m_pNetworkModule->BroadcastToNetworkComponents(scriptMessage);
+}
+
+void plNetworkSession::QueueLocalScriptMessage(plStringView sName, const plVariant& value)
+{
+  plMsgNetworkScriptMessage& msg = m_LocalScriptMessages.ExpandAndGetRef();
+  msg.m_uiSenderClientID = m_pNetworkModule->GetServerClientID();
+  msg.m_sName = sName;
+  msg.m_Value = value;
+}
+
+void plNetworkSession::DeliverLocalScriptMessages()
+{
+  if (m_LocalScriptMessages.IsEmpty())
+    return;
+
+  // What a handler sends to itself waits for the next update, so an answer to an answer can't loop here.
+  plDynamicArray<plMsgNetworkScriptMessage> messages;
+  messages.Swap(m_LocalScriptMessages);
+
+  for (plMsgNetworkScriptMessage& msg : messages)
+    m_pNetworkModule->BroadcastToNetworkComponents(msg);
+}
+
+void plNetworkSession::OnSessionEnded()
+{
+  m_ReadyStates.Clear();
+  m_LocalScriptMessages.Clear();
 }
 
 //////////////////////////////////////////////////////////////////////////

@@ -10,10 +10,24 @@
 
 PL_IMPLEMENT_MESSAGE_TYPE(plMsgNetworkPlayerJoined);
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plMsgNetworkPlayerJoined, 1, plRTTIDefaultAllocator<plMsgNetworkPlayerJoined>)
+{
+	PL_BEGIN_PROPERTIES
+	{
+		PL_MEMBER_PROPERTY("ClientID", m_uiClientID),
+	}
+	PL_END_PROPERTIES;
+}
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
 PL_IMPLEMENT_MESSAGE_TYPE(plMsgNetworkPlayerLeft);
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plMsgNetworkPlayerLeft, 1, plRTTIDefaultAllocator<plMsgNetworkPlayerLeft>)
+{
+	PL_BEGIN_PROPERTIES
+	{
+		PL_MEMBER_PROPERTY("ClientID", m_uiClientID),
+	}
+	PL_END_PROPERTIES;
+}
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
 PL_IMPLEMENT_MESSAGE_TYPE(plMsgNetworkSessionStateChanged);
@@ -80,6 +94,31 @@ PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plMsgNetworkedEvent, 1, plRTTIDefaultAllocator<p
 		PL_SCRIPT_FUNCTION_PROPERTY(TryGetParam2Double, Out, "Value"),
 		PL_SCRIPT_FUNCTION_PROPERTY(TryGetParam2String, Out, "Value"),
 		PL_SCRIPT_FUNCTION_PROPERTY(TryGetParam2Vec3, Out, "Value"),
+	}
+	PL_END_FUNCTIONS;
+}
+PL_END_DYNAMIC_REFLECTED_TYPE;
+
+PL_IMPLEMENT_MESSAGE_TYPE(plMsgNetworkScriptMessage);
+PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plMsgNetworkScriptMessage, 1, plRTTIDefaultAllocator<plMsgNetworkScriptMessage>)
+{
+	PL_BEGIN_PROPERTIES
+	{
+		PL_MEMBER_PROPERTY("SenderClientID", m_uiSenderClientID),
+		PL_MEMBER_PROPERTY("Name", m_sName),
+		PL_MEMBER_PROPERTY("Value", m_Value),
+	}
+	PL_END_PROPERTIES;
+	PL_BEGIN_FUNCTIONS
+	{
+		PL_SCRIPT_FUNCTION_PROPERTY(GetValueType),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetBool, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetInt, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetUInt, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetFloat, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetDouble, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetString, Out, "Value"),
+		PL_SCRIPT_FUNCTION_PROPERTY(TryGetVec3, Out, "Value"),
 	}
 	PL_END_FUNCTIONS;
 }
@@ -188,6 +227,46 @@ bool plMsgNetworkedEvent::TryGetParam2String(plString& out_sValue) const
 bool plMsgNetworkedEvent::TryGetParam2Vec3(plVec3& out_vValue) const
 {
 	return TryConvertNetworkEventParam(m_Param2, out_vValue);
+}
+
+plInt32 plMsgNetworkScriptMessage::GetValueType() const
+{
+	return static_cast<plInt32>(m_Value.GetType());
+}
+
+bool plMsgNetworkScriptMessage::TryGetBool(bool& out_bValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_bValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetInt(plInt32& out_iValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_iValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetUInt(plUInt32& out_uiValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_uiValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetFloat(float& out_fValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_fValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetDouble(double& out_fValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_fValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetString(plString& out_sValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_sValue);
+}
+
+bool plMsgNetworkScriptMessage::TryGetVec3(plVec3& out_vValue) const
+{
+	return TryConvertNetworkEventParam(m_Value, out_vValue);
 }
 
 PL_STATICLINK_FILE(NetworkPlugin, NetworkPlugin_Core_Implementation_NetworkMessages);

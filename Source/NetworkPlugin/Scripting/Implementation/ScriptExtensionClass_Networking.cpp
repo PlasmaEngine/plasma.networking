@@ -64,6 +64,18 @@ PL_BEGIN_STATIC_REFLECTED_TYPE(plScriptExtensionClass_Networking, plNoBase, 1, p
     PL_SCRIPT_FUNCTION_PROPERTY(SetCreatePlatformLobby, In, "World", In, "Create"),
     PL_SCRIPT_FUNCTION_PROPERTY(SetDriverType, In, "World", In, "DriverType"),
     PL_SCRIPT_FUNCTION_PROPERTY(IsJoiningLobby, In, "World"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SendToServer, In, "World", In, "Name", In, "Value"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SendToClient, In, "World", In, "ClientID", In, "Name", In, "Value"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SendToAllClients, In, "World", In, "Name", In, "Value"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SetScriptMessageLimit, In, "World", In, "MaxPerSecond"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SetReady, In, "World", In, "Ready"),
+    PL_SCRIPT_FUNCTION_PROPERTY(IsPlayerReady, In, "World", In, "ClientID"),
+    PL_SCRIPT_FUNCTION_PROPERTY(AreAllPlayersReady, In, "World"),
+    PL_SCRIPT_FUNCTION_PROPERTY(GetLastDisconnectReason, In, "World"),
+    PL_SCRIPT_FUNCTION_PROPERTY(RegisterNetworkPrefab, In, "World", In, "Prefab"),
+    PL_SCRIPT_FUNCTION_PROPERTY(SpawnNetworkObject, In, "World", In, "Prefab", In, "Transform", In, "OwnerClientID"),
+    PL_SCRIPT_FUNCTION_PROPERTY(DespawnNetworkObject, In, "World", In, "NetworkID"),
+    PL_SCRIPT_FUNCTION_PROPERTY(GetOwnerClientID, In, "World", In, "Object"),
   }
   PL_END_FUNCTIONS;
   PL_BEGIN_ATTRIBUTES
@@ -457,4 +469,122 @@ bool plScriptExtensionClass_Networking::IsJoiningLobby(plWorld* pWorld)
   }
 
   return false;
+}
+
+bool plScriptExtensionClass_Networking::SendToServer(plWorld* pWorld, plStringView sName, const plVariant& value)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetSession()->SendScriptMessageToServer(sName, value);
+}
+
+bool plScriptExtensionClass_Networking::SendToClient(plWorld* pWorld, plUInt32 uiClientID, plStringView sName, const plVariant& value)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetSession()->SendScriptMessageToClient(uiClientID, sName, value);
+}
+
+bool plScriptExtensionClass_Networking::SendToAllClients(plWorld* pWorld, plStringView sName, const plVariant& value)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetSession()->SendScriptMessageToAllClients(sName, value);
+}
+
+void plScriptExtensionClass_Networking::SetScriptMessageLimit(plWorld* pWorld, plUInt32 uiMaxPerSecond)
+{
+  if (auto pModule = GetNetworkModule(pWorld, true))
+  {
+    pModule->GetSession()->SetScriptMessageLimit(uiMaxPerSecond);
+  }
+}
+
+bool plScriptExtensionClass_Networking::SetReady(plWorld* pWorld, bool bReady)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  if (pModule == nullptr || !pModule->IsConnected() || pModule->IsServer())
+    return false;
+
+  pModule->GetSession()->SetLocalReady(bReady);
+  return true;
+}
+
+bool plScriptExtensionClass_Networking::IsPlayerReady(plWorld* pWorld, plUInt32 uiClientID)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetSession()->IsPlayerReady(uiClientID);
+}
+
+bool plScriptExtensionClass_Networking::AreAllPlayersReady(plWorld* pWorld)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetSession()->AreAllPlayersReady();
+}
+
+plEnum<plNetworkDisconnectReason> plScriptExtensionClass_Networking::GetLastDisconnectReason(plWorld* pWorld)
+{
+  if (auto pModule = GetNetworkModule(pWorld, false))
+  {
+    return pModule->GetLastDisconnectReason();
+  }
+
+  return plNetworkDisconnectReason::Unknown;
+}
+
+void plScriptExtensionClass_Networking::RegisterNetworkPrefab(plWorld* pWorld, plStringView sPrefab)
+{
+  if (sPrefab.IsEmpty())
+  {
+    plLog::Warning("Networking.RegisterNetworkPrefab: no prefab given");
+    return;
+  }
+
+  if (auto pModule = GetNetworkModule(pWorld, true))
+  {
+    plHashedString sPrefabGuid;
+    sPrefabGuid.Assign(sPrefab);
+    pModule->GetObjectManager()->RegisterNetworkPrefab(sPrefabGuid);
+  }
+}
+
+plUInt32 plScriptExtensionClass_Networking::SpawnNetworkObject(plWorld* pWorld, plStringView sPrefab, const plTransform& transform, plUInt32 uiOwnerClientID)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  if (pModule == nullptr)
+    return 0;
+
+  if (uiOwnerClientID != pModule->GetServerClientID())
+  {
+    const plNetworkClient* pOwner = pModule->GetClient(uiOwnerClientID);
+    if (pOwner == nullptr || pOwner->m_ConnectionState != plNetworkConnectionState::Connected)
+    {
+      plLog::Warning("Networking.SpawnNetworkObject: client {} is not connected", uiOwnerClientID);
+      return 0;
+    }
+  }
+
+  plHashedString sPrefabGuid;
+  sPrefabGuid.Assign(sPrefab);
+  return pModule->GetObjectManager()->SpawnNetworkObject(sPrefabGuid, transform, uiOwnerClientID);
+}
+
+bool plScriptExtensionClass_Networking::DespawnNetworkObject(plWorld* pWorld, plUInt32 uiNetworkID)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  return pModule != nullptr && pModule->GetObjectManager()->DespawnNetworkObject(uiNetworkID);
+}
+
+plUInt32 plScriptExtensionClass_Networking::GetOwnerClientID(plWorld* pWorld, plGameObject* pObject)
+{
+  auto pModule = GetNetworkModule(pWorld, false);
+  if (pModule == nullptr)
+    return 0;
+
+  const plNetworkObjectManager* pObjects = pModule->GetObjectManager();
+  for (const plGameObject* pCurrent = pObject; pCurrent != nullptr; pCurrent = pCurrent->GetParent())
+  {
+    const plUInt32 uiNetworkID = pObjects->GetNetworkID(pCurrent->GetHandle());
+    if (uiNetworkID != 0)
+      return pObjects->GetOwner(uiNetworkID);
+  }
+
+  return pModule->GetServerClientID();
 }

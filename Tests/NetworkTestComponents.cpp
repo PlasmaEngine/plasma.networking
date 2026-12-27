@@ -29,4 +29,25 @@ PL_END_COMPONENT_TYPE
 
 PL_BEGIN_COMPONENT_TYPE(plNetworkCounterComponent, 1, plComponentMode::Dynamic)
 PL_END_COMPONENT_TYPE
+
+PL_BEGIN_COMPONENT_TYPE(plNetworkMessageProbeComponent, 1, plComponentMode::Dynamic)
+{
+  PL_BEGIN_MESSAGEHANDLERS
+  {
+    PL_MESSAGE_HANDLER(plMsgNetworkScriptMessage, OnScriptMessage),
+    PL_MESSAGE_HANDLER(plMsgNetworkPlayerJoined, OnPlayerJoined),
+    PL_MESSAGE_HANDLER(plMsgNetworkPlayerLeft, OnPlayerLeft),
+    PL_MESSAGE_HANDLER(plMsgNetworkAllPlayersReady, OnAllPlayersReady),
+  }
+  PL_END_MESSAGEHANDLERS;
+}
+PL_END_COMPONENT_TYPE
 // clang-format on
+
+void plNetworkMessageProbeComponent::OnScriptMessage(plMsgNetworkScriptMessage& ref_msg)
+{
+  m_Messages.PushBack(ref_msg);
+
+  if (m_bEcho)
+    GetWorld()->GetModule<plNetworkWorldModule>()->GetSession()->SendScriptMessageToServer(ref_msg.m_sName, ref_msg.m_Value);
+}

@@ -84,7 +84,9 @@ plResult plDriverEnet::Listen()
     enet_address_set_host(&address, m_Config.m_sServerAddress.GetData());
   }
 
-  m_pEnetHost = enet_host_create(&address, m_Config.m_uiConnectionLimit, 1, 0, 0);
+  // One connection more than the limit: the world module refuses it and says why, ENet itself would not answer at all.
+  const plUInt32 uiPeers = plMath::Max<plUInt32>(m_Config.m_uiConnectionLimit, plMath::Min<plUInt32>(m_Config.m_uiConnectionLimit + 1u, ENET_PROTOCOL_MAXIMUM_PEER_ID));
+  m_pEnetHost = enet_host_create(&address, uiPeers, 1, 0, 0);
   if(!m_pEnetHost)
   {
     plLog::Error("ENet: Failed to create host on port {0}. Port may be in use or invalid.", m_Config.m_uiServerPort);

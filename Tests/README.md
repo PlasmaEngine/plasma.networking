@@ -61,6 +61,9 @@ the package SDK, and `plasma.networking.workspace.cs` lists it next to the plugi
 - `NetworkLifecycleTest.cpp` covers what `Stop()` resets, objects of a client that leaves, disconnect reasons, pruning of
   per-client records (`Lifecycle`) and that every networking component keeps its editor values through a scene export
   (`ComponentSerialization`).
+- `NetworkScriptMessageTest.cpp` covers what scripts use: named values between a client and the server in both directions
+  (`ScriptMessages`), malformed, unknown, early and too many of them (`UntrustedScriptMessages`), ready states, joined and
+  left players and spawning for a player (`ReadyAndPlayers`), and why a session ended (`EndReasons`).
 - `NetworkConditionsTest.cpp` runs admission under latency (`AdmissionUnderLatency`), the default channel and priority
   (`ReplicationDefaults`), the replication rate after 30 days of uptime (`LongUptime`) and spawns, state, RPCs and
   transforms under every simulator preset (`ReplicationUnderConditions`). Measured rates are printed as `NetworkRate:` lines.

@@ -17,6 +17,7 @@
 #include <NetworkPlugin/Core/Driver/enet/DriverEnet.h>
 #include <NetworkPlugin/Core/Driver/platform/DriverPlatform.h>
 #include <NetworkPlugin/Core/NetworkLevelManager.h>
+#include <NetworkPlugin/Core/NetworkMessages.h>
 #include <NetworkPlugin/Core/NetworkRpc.h>
 #include <NetworkPlugin/Core/NetworkSimulation.h>
 
@@ -153,6 +154,32 @@ protected:
     plNetworkComponent::OnSimulationStarted();
     SetNetworkRole(plNetworkRoleEnum::Server);
   }
+};
+
+class plNetworkMessageProbeComponent;
+using plNetworkMessageProbeComponentManager = plComponentManager<plNetworkMessageProbeComponent>;
+
+/// \brief Records the session messages that scripts handle, in the order they arrive.
+class plNetworkMessageProbeComponent : public plNetworkComponent
+{
+  PL_DECLARE_COMPONENT_TYPE(plNetworkMessageProbeComponent, plNetworkComponent, plNetworkMessageProbeComponentManager);
+
+public:
+  plDynamicArray<plMsgNetworkScriptMessage> m_Messages;
+  plDynamicArray<plUInt32> m_Joined;
+  plDynamicArray<plUInt32> m_Left;
+  plUInt32 m_uiAllReady = 0;
+
+  /// Sends every message back to the peer that receives it, from inside the handler.
+  bool m_bEcho = false;
+
+  void OnScriptMessage(plMsgNetworkScriptMessage& ref_msg);
+  void OnPlayerJoined(plMsgNetworkPlayerJoined& ref_msg) { m_Joined.PushBack(ref_msg.m_uiClientID); }
+  void OnPlayerLeft(plMsgNetworkPlayerLeft& ref_msg) { m_Left.PushBack(ref_msg.m_uiClientID); }
+  void OnAllPlayersReady(plMsgNetworkAllPlayersReady& ref_msg) { ++m_uiAllReady; }
+
+  void NetworkSerialize(plNetworkMessage&) override {}
+  void NetworkDeserialize(plNetworkMessage&) override {}
 };
 
 /// \brief Narrow test seams for constructing ownership and transport faults without loading gameplay assets.
