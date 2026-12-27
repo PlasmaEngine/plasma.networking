@@ -581,6 +581,7 @@ public:
 
   /// A write failure is sticky. Failed writes do not advance the cursor.
   bool HasWriteError() const { return m_bWriteError; }
+  void MarkWriteError() { m_bWriteError = true; }
 
   plUInt32 GetRemainingBytes() const
   {

@@ -417,6 +417,13 @@ void plNetworkedPropertiesComponent::NetworkSerializeForClient(plNetworkMessage&
   const plUInt32 uiOwnerClientID = GetOwnerClientID();
   const plTime now = plNetworkClock::Now();
   plUInt32 uiBitmask = 0;
+  struct PendingValue
+  {
+    plVariant m_Value;
+    plUInt32 m_uiIndex;
+    plNetSerializeEncoding::Enum m_Encoding;
+  };
+  plHybridArray<PendingValue, 32> values;
 
   for (plUInt32 i = 0; i < m_ResolvedEntries.GetCount(); ++i)
   {
@@ -429,7 +436,7 @@ void plNetworkedPropertiesComponent::NetworkSerializeForClient(plNetworkMessage&
       continue;
     if (!IsSentTo(i, uiRecipientClientID, uiOwnerClientID))
       continue;
-    const plVariant value = GetReplicatedValue(resolved);
+    plVariant value = GetReplicatedValue(resolved);
     if (!value.IsValid())
       continue;
     if (!bInitialSync && settings.m_Condition == plReplicateCondition::OnChange && lastSent[i].IsValid() && lastSent[i] == value)
@@ -446,19 +453,26 @@ void plNetworkedPropertiesComponent::NetworkSerializeForClient(plNetworkMessage&
     }
 
     uiBitmask |= PL_BIT(i);
+    values.PushBack(PendingValue{std::move(value), i, settings.m_Encoding});
   }
 
   msg.WriteUInt32(uiBitmask);
-  for (plUInt32 i = 0; i < m_ResolvedEntries.GetCount(); ++i)
+  for (const auto& pending : values)
   {
-    if ((uiBitmask & PL_BIT(i)) == 0)
-      continue;
+    if (msg.HasWriteError())
+      return;
+    WriteValue(msg, m_ResolvedEntries[pending.m_uiIndex], pending.m_Value, pending.m_Encoding);
+  }
 
-    const plVariant value = GetReplicatedValue(m_ResolvedEntries[i]);
-    const plNetworkReplicationProfileDescriptor settings = GetSettings(i);
-    WriteValue(msg, m_ResolvedEntries[i], value, settings.m_Encoding);
-    lastSent[i] = value;
-    lastSentTimes[i] = now;
+  // Enqueue rejects the entire message on a failed write, including fields that fit before the failure.
+  // Leave both caches untouched so a retry sends those values immediately, even on the same tick.
+  if (!msg.IsValid() || msg.HasWriteError())
+    return;
+
+  for (auto& pending : values)
+  {
+    lastSent[pending.m_uiIndex] = std::move(pending.m_Value);
+    lastSentTimes[pending.m_uiIndex] = now;
   }
 }
 

@@ -11,7 +11,7 @@ using namespace NetworkTestHarness;
 namespace
 {
   /// \brief Adds a scene object "Board" with a local blackboard that a server-authoritative networked blackboard replicates.
-  plBlackboard* AddBoard(NetworkEndpoint& endpoint)
+  plBlackboard* AddBoard(NetworkEndpoint& endpoint, plNetworkedBlackboardComponent** out_pNetworked = nullptr)
   {
     PL_LOCK(endpoint.m_World.GetWriteMarker());
     plGameObjectDesc desc;
@@ -21,7 +21,9 @@ namespace
     endpoint.m_World.CreateObject(desc, pObject);
 
     plLocalBlackboardComponent* pBoard = AddComponent<plLocalBlackboardComponent>(endpoint.m_World, pObject);
-    AddComponent<plNetworkedBlackboardComponent>(endpoint.m_World, pObject);
+    auto* pNetworked = AddComponent<plNetworkedBlackboardComponent>(endpoint.m_World, pObject);
+    if (out_pNetworked)
+      *out_pNetworked = pNetworked;
     endpoint.m_World.Update();
     return pBoard->GetBoard().Borrow();
   }
@@ -50,6 +52,48 @@ namespace
 
 PL_CREATE_SIMPLE_TEST(Network, Blackboard)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Failed full and delta writes preserve the board owed to peers")
+  {
+    NetworkEndpoint host, client;
+    plNetworkedBlackboardComponent* pSource = nullptr;
+    plNetworkedBlackboardComponent* pTarget = nullptr;
+    plBlackboard* pBoard = AddBoard(host, &pSource);
+    plBlackboard* pRemote = AddBoard(client, &pTarget);
+    PL_LOCK(host.m_World.GetWriteMarker());
+    PL_LOCK(client.m_World.GetWriteMarker());
+
+    auto retry = [&](bool bFull)
+    {
+      plUInt8 buffer[256] = {};
+      plNetworkMessage shortWrite(buffer, 0, 5, 0, 0);
+      pSource->NetworkSerialize(shortWrite);
+      PL_TEST_BOOL(shortWrite.HasWriteError());
+
+      plNetworkMessage complete(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+      pSource->NetworkSerialize(complete);
+      PL_TEST_BOOL(!complete.HasWriteError());
+      PL_TEST_BOOL((buffer[0] != 0) == bFull);
+      complete.m_uiPosition = 0;
+      pTarget->NetworkDeserialize(complete);
+      PL_TEST_BOOL(!complete.HasReadError());
+      PL_TEST_INT(complete.m_uiPosition, complete.m_uiLength);
+    };
+
+    pBoard->SetEntryValue("Score", 1);
+    pBoard->SetEntryValue("Bonus", 10);
+    retry(true);
+    PL_TEST_INT(Entry(pRemote, "Score"), 1);
+    PL_TEST_INT(Entry(pRemote, "Bonus"), 10);
+
+    pBoard->SetEntryValue("Score", 2);
+    plHashedString sBonus;
+    sBonus.Assign("Bonus");
+    pBoard->RemoveEntry(sBonus);
+    retry(false);
+    PL_TEST_INT(Entry(pRemote, "Score"), 2);
+    PL_TEST_INT(Entry(pRemote, "Bonus"), -1);
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "Server-authoritative entries reach the clients")
   {
     NetworkEndpoint host, a;

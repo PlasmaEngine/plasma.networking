@@ -56,6 +56,41 @@ namespace
 
 PL_CREATE_SIMPLE_TEST(Network, TwoClientReplication)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A rejected property update is retried in full for just that recipient")
+  {
+    NetworkEndpoint host;
+    auto& replica = host.AddReplica("Crate", plReplicateAuthority::Server);
+    SetReplica(host, 0, 17, plVec3(1.0f, 2.0f, 3.0f));
+    PL_LOCK(host.m_World.GetWriteMarker());
+
+    plUInt8 buffer[128] = {};
+    plNetworkMessage first(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+    replica.m_pProperties->NetworkSerializeForClient(first, 1, false);
+    PL_TEST_BOOL(!first.HasWriteError());
+    first.m_uiPosition = 0;
+    PL_TEST_INT(first.ReadUInt32(), 3);
+
+    // Value fits, Position does not. No subsequent game change or clock advance is required.
+    plNetworkMessage shortWrite(buffer, 0, first.m_uiLength - 1, 0, 0);
+    replica.m_pProperties->NetworkSerializeForClient(shortWrite, 2, false);
+    PL_TEST_BOOL(shortWrite.HasWriteError());
+
+    plNetworkMessage retry(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+    replica.m_pProperties->NetworkSerializeForClient(retry, 2, false);
+    PL_TEST_BOOL(!retry.HasWriteError());
+    retry.m_uiPosition = 0;
+    PL_TEST_INT(retry.ReadUInt32(), 3);
+    PL_TEST_INT(retry.m_uiLength, first.m_uiLength);
+
+    for (plUInt32 uiClient : {1u, 2u})
+    {
+      plNetworkMessage unchanged(buffer, 0, PL_ARRAY_SIZE(buffer), 0, 0);
+      replica.m_pProperties->NetworkSerializeForClient(unchanged, uiClient, false);
+      unchanged.m_uiPosition = 0;
+      PL_TEST_INT(unchanged.ReadUInt32(), 0);
+    }
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "Host-authoritative properties reach both clients, and only changed entries are sent")
   {
     NetworkEndpoint host, a, b;

@@ -302,40 +302,37 @@ void plNetworkedBlackboardComponent::WriteEntries(plNetworkMessage& msg, bool bF
     }
   }
 
-  // The count is written last: an entry whose value cannot be serialized is left out.
-  const plUInt32 uiCountPosition = msg.m_uiPosition;
-  msg.WriteUInt16(0);
-
-  plUInt16 uiWritten = 0;
-  for (const plHashedString& sName : entriesToSend)
+  // A full snapshot replaces the remote board. Never publish a partial one or advance its delta baseline.
+  if (entriesToSend.GetCount() > 0xFFFF || removed.GetCount() > 0xFFFF)
   {
-    const plBlackboard::Entry* pEntry = m_pBoard->GetEntry(sName);
-    if (pEntry == nullptr || uiWritten == 0xFFFF)
-      continue;
-
-    const plUInt32 uiEntryStart = msg.m_uiPosition;
-    msg.WriteString(sName.GetView());
-    msg.WriteUInt16(static_cast<plUInt16>(pEntry->m_Flags.GetValue()));
-    if (!TryWriteVariantBlob(msg, pEntry->m_Value))
-    {
-      plLog::Warning("PL Net: NetworkedBlackboard on '{}' cannot send the value of entry '{}'.", GetOwner()->GetName(), sName.GetData());
-      msg.m_uiPosition = uiEntryStart;
-      msg.m_uiLength = uiEntryStart;
-      continue;
-    }
-
-    ++uiWritten;
+    msg.MarkWriteError();
+    return;
   }
 
-  const plUInt32 uiEnd = msg.m_uiPosition;
-  msg.m_uiPosition = uiCountPosition;
-  msg.WriteUInt16(uiWritten);
-  msg.m_uiPosition = uiEnd;
-  msg.m_uiLength = uiEnd;
+  msg.WriteUInt16(static_cast<plUInt16>(entriesToSend.GetCount()));
+  for (const plHashedString& sName : entriesToSend)
+  {
+    if (msg.HasWriteError())
+      return;
 
-  msg.WriteUInt16(static_cast<plUInt16>(plMath::Min<plUInt32>(removed.GetCount(), 0xFFFF)));
-  for (plUInt32 i = 0; i < removed.GetCount() && i < 0xFFFF; ++i)
-    msg.WriteString(removed[i].GetView());
+    const plBlackboard::Entry* pEntry = m_pBoard->GetEntry(sName);
+    if (pEntry == nullptr)
+    {
+      msg.MarkWriteError();
+      return;
+    }
+    msg.WriteString(sName.GetView());
+    msg.WriteUInt16(static_cast<plUInt16>(pEntry->m_Flags.GetValue()));
+    if (msg.HasWriteError() || !TryWriteVariantBlob(msg, pEntry->m_Value))
+    {
+      msg.MarkWriteError();
+      return;
+    }
+  }
+
+  msg.WriteUInt16(static_cast<plUInt16>(removed.GetCount()));
+  for (const plHashedString& sName : removed)
+    msg.WriteString(sName.GetView());
 }
 
 void plNetworkedBlackboardComponent::NetworkSerialize(plNetworkMessage& msg)
@@ -344,6 +341,8 @@ void plNetworkedBlackboardComponent::NetworkSerialize(plNetworkMessage& msg)
     ResolveBlackboard();
 
   WriteEntries(msg, m_bForceFullSnapshot);
+  if (!msg.IsValid() || msg.HasWriteError())
+    return;
 
   // What was just written is the baseline of the next delta, for every recipient: deltas go to everyone at once.
   m_bForceFullSnapshot = false;
