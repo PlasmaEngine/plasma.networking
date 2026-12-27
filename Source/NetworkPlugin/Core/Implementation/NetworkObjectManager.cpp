@@ -170,6 +170,15 @@ plUInt32 plNetworkObjectManager::SpawnNetworkObject(
   m_ObjectToNetworkID[pObject->GetHandle()] = networkID;
   AssignComponentNetIDs(pObject, networkID);
 
+  // The parent only exists on the server. Peers instantiate the same prefab without a parent,
+  // so send the world placement of the prefab, before its own authored root offset is applied.
+  plTransform placement = localTransform;
+  if (plGameObject* pParent = pObject->GetParent())
+  {
+    pParent->UpdateGlobalTransform();
+    placement = plTransform::MakeGlobalTransform(pParent->GetGlobalTransform(), localTransform);
+  }
+
   // Broadcast post-spawn message to all network components
   {
     plMsgNetworkObjectSpawned spawnedMsg;
@@ -180,7 +189,7 @@ plUInt32 plNetworkObjectManager::SpawnNetworkObject(
   }
 
   // Broadcast spawn to all connected clients
-  BroadcastSpawn(info, localTransform);
+  BroadcastSpawn(info, placement);
 
   plLog::Dev("PL Net: Spawned network object {} (prefab: {}, owner: {})",
     networkID, sPrefabGuid.GetString(), uiOwnerClientID);
@@ -309,6 +318,8 @@ bool plNetworkObjectManager::TransferOwnership(plUInt32 uiNetworkID, plUInt32 ui
   }
 
   plUInt32 oldOwner = pInfo->m_uiOwnerClientID;
+  if (oldOwner != uiNewOwnerClientID && m_pNetworkModule)
+    m_pNetworkModule->GetPredictionManager()->ResetObject(uiNetworkID);
   pInfo->m_uiOwnerClientID = uiNewOwnerClientID;
 
   // Every admitted client learns the new owner.
@@ -719,6 +730,8 @@ void plNetworkObjectManager::HandleOwnershipMessage(plNetworkMessage& msg)
     return;
   }
 
+  if (pInfo->m_uiOwnerClientID != newOwnerClientID)
+    m_pNetworkModule->GetPredictionManager()->ResetObject(networkID);
   pInfo->m_uiOwnerClientID = newOwnerClientID;
   pInfo->m_Authority = authority;
 
@@ -743,6 +756,7 @@ void plNetworkObjectManager::SyncAllObjectsToClient(plUInt32 uiClientID)
     plGameObject* pObject = nullptr;
     if (pWorld->TryGetObject(info.m_hGameObject, pObject))
     {
+      pObject->UpdateGlobalTransform();
       plTransform transform = pObject->GetGlobalTransform();
       SendSpawnToClient(info, transform, uiClientID);
     }

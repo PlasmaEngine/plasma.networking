@@ -33,6 +33,11 @@ public:
   void RegisterComponent(plNetworkPredictedComponent* pComponent);
   void UnregisterComponent(plNetworkPredictedComponent* pComponent);
 
+  /// New owners have independent input sequences, including for predicted children of a spawned object.
+  void ResetObject(plUInt32 uiObjectID);
+  /// Clear the simulation clock and all input history, retaining registered scene components for restart.
+  void ResetSession();
+
   void Update(float fDeltaTime);
   void HandlePredictedInput(plNetworkMessage& msg, const plNetworkConnection& sender);
   void HandlePredictedStateAck(plNetworkMessage& msg);
@@ -41,6 +46,7 @@ public:
   static constexpr float GetFixedDeltaTime() { return 1.0f / 60.0f; }
 
 private:
+  static void ResetHistory(plNetworkPredictedComponent& component);
   void Tick();
   void TickOwner(plNetworkPredictedComponent& component);
   void TickServer(plNetworkPredictedComponent& component);
