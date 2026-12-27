@@ -12,6 +12,43 @@
 
 using namespace NetworkTestHarness;
 
+class plNetworkStartupProbe;
+using plNetworkStartupProbeManager = plComponentManager<plNetworkStartupProbe>;
+
+class plNetworkStartupProbe : public plNetworkComponent
+{
+  PL_DECLARE_COMPONENT_TYPE(plNetworkStartupProbe, plNetworkComponent, plNetworkStartupProbeManager);
+
+public:
+  plNetworkConnectionState::Enum m_StopAt = plNetworkConnectionState::Connecting;
+  bool m_bStopOnAdmission = false;
+  plUInt32 m_uiAdmissions = 0;
+  plUInt32 m_uiDepartures = 0;
+
+  void OnNetworkStateChanged(plNetworkConnectionState::Enum state) override
+  {
+    plNetworkComponent::OnNetworkStateChanged(state);
+    if (state == m_StopAt)
+      m_pNetworkModule->Stop();
+  }
+
+  void OnClientConnected(plNetworkClient* pClient) override
+  {
+    ++m_uiAdmissions;
+    if (m_bStopOnAdmission)
+    {
+      m_pNetworkModule->Stop();
+      PL_TEST_BOOL(m_pNetworkModule->GetPeer() != nullptr);
+      PL_TEST_BOOL(pClient->m_bAdmissionNotified);
+    }
+  }
+
+  void OnClientDisconnected(plNetworkClient*) override { ++m_uiDepartures; }
+};
+
+PL_BEGIN_COMPONENT_TYPE(plNetworkStartupProbe, 1, plComponentMode::Dynamic)
+PL_END_COMPONENT_TYPE
+
 namespace
 {
   using Role = NetworkEndpoint::Role;
@@ -150,6 +187,48 @@ namespace
 
 PL_CREATE_SIMPLE_TEST(Network, Lifecycle)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A callback can stop startup without losing the peer during dispatch")
+  {
+    const plUInt32 uiPeersBefore = plNetworkPeer::GetPeerCount();
+    NetworkEndpoint endpoint;
+    plNetworkStartupProbe* pProbe = nullptr;
+    {
+      PL_LOCK(endpoint.m_World.GetWriteMarker());
+      pProbe = AddComponent<plNetworkStartupProbe>(endpoint.m_World, endpoint.m_pComponent->GetOwner());
+      endpoint.m_World.Update();
+    }
+
+    for (Role role : {Role::Host, Role::Server, Role::Client})
+    {
+      PL_TEST_BOOL(!endpoint.StartAs(role, 0, true));
+      PL_TEST_BOOL(endpoint.m_pModule->GetPeer() == nullptr);
+      PL_TEST_BOOL(endpoint.m_pModule->GetRole() == plNetworkRoleEnum::Undefined);
+    }
+
+    pProbe->m_StopAt = plNetworkConnectionState::Connected;
+    for (Role role : {Role::Host, Role::Server})
+    {
+      PL_TEST_BOOL(!endpoint.StartAs(role, 0, true));
+      PL_TEST_BOOL(endpoint.m_pModule->GetPeer() == nullptr);
+    }
+    PL_TEST_INT(pProbe->m_uiAdmissions, 0);
+    PL_TEST_INT(pProbe->m_uiDepartures, 0);
+
+    pProbe->m_StopAt = plNetworkConnectionState::Offline;
+    pProbe->m_bStopOnAdmission = true;
+    PL_TEST_BOOL(!endpoint.StartAs(Role::Host, 0, true));
+    PL_TEST_INT(pProbe->m_uiAdmissions, 1);
+    PL_TEST_INT(pProbe->m_uiDepartures, 1);
+    PL_TEST_INT(plNetworkPeer::GetPeerCount(), uiPeersBefore);
+
+    pProbe->m_bStopOnAdmission = false;
+    PL_TEST_BOOL(endpoint.StartAs(Role::Host, 0, true));
+    endpoint.Stop();
+    PL_TEST_INT(pProbe->m_uiAdmissions, 2);
+    PL_TEST_INT(pProbe->m_uiDepartures, 2);
+    PL_TEST_INT(plNetworkPeer::GetPeerCount(), uiPeersBefore);
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "D17: stopping clears the object table and the time sync")
   {
     TestPrefabs prefabs;

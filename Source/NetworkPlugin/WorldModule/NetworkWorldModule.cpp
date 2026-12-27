@@ -146,14 +146,13 @@ bool plNetworkWorldModule::StartClient()
   PL_PROFILE_SCOPE("Network Start Client");
   Stop();
 
+  m_bUpdating = true;
+  PL_SCOPE_EXIT(FinishDispatch());
   m_Role = plNetworkRoleEnum::Client;
 
   plLog::Dev("Starting Network Client");
   if (!StartPeer())
-  {
-    m_Status = plNetworkConnectionState::Offline;
     return false;
-  }
 
   if (m_pPeer->Connect().Failed())
   {
@@ -263,14 +262,13 @@ bool plNetworkWorldModule::StartServer()
   PL_PROFILE_SCOPE("Network Start Server");
   Stop();
 
+  m_bUpdating = true;
+  PL_SCOPE_EXIT(FinishDispatch());
   m_Role = plNetworkRoleEnum::Server;
 
   plLog::Dev("Starting Network Server");
   if (!StartPeer())
-  {
-    m_Status = plNetworkConnectionState::Offline;
     return false;
-  }
 
   if (m_pPeer->Listen().Failed())
   {
@@ -284,7 +282,7 @@ bool plNetworkWorldModule::StartServer()
   m_Status = plNetworkConnectionState::Connected;
   BroadcastNetworkStateChange();
 
-  return true;
+  return !m_bStopRequested;
 }
 
 bool plNetworkWorldModule::StartHost()
@@ -294,15 +292,13 @@ bool plNetworkWorldModule::StartHost()
   PL_PROFILE_SCOPE("Network Start Host");
   Stop();
 
+  m_bUpdating = true;
+  PL_SCOPE_EXIT(FinishDispatch());
   m_Role = plNetworkRoleEnum::Host;
 
   plLog::Dev("Starting Network Host");
   if (!StartPeer())
-  {
-    m_Role = plNetworkRoleEnum::Undefined;
-    m_Status = plNetworkConnectionState::Offline;
     return false;
-  }
 
   if (m_pPeer->Listen().Failed())
   {
@@ -327,11 +323,13 @@ bool plNetworkWorldModule::StartHost()
   m_pLocalClient->m_ConnectionState = plNetworkConnectionState::Connecting;
   m_Status = plNetworkConnectionState::Connected;
   BroadcastNetworkStateChange();
+  if (m_bStopRequested)
+    return false;
 
   m_pLocalClient->m_ConnectionState = plNetworkConnectionState::Connected;
   m_pLocalClient->m_bAdmissionNotified = true;
   BroadcastClientConnected(m_pLocalClient);
-  return true;
+  return !m_bStopRequested;
 }
 
 void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
@@ -401,7 +399,7 @@ void plNetworkWorldModule::Stop(plNetworkDisconnectReason::Enum reason)
   }
   m_pClients.Clear();
 
-  if (m_Role == plNetworkRoleEnum::Host && m_pLocalClient)
+  if (m_Role == plNetworkRoleEnum::Host && m_pLocalClient && m_pLocalClient->m_bAdmissionNotified)
   {
     BroadcastClientDisconnected(m_pLocalClient);
     m_pLocalClient->m_ConnectionState = plNetworkConnectionState::Disconnected;
@@ -499,6 +497,17 @@ void plNetworkWorldModule::RemoveNetworkObject(plNetworkObject* pNetObject)
   }
 }
 
+void plNetworkWorldModule::FinishDispatch()
+{
+  // A stop from a startup or update callback must keep the current peer and its clients alive until dispatch returns.
+  m_bUpdating = false;
+  if (m_bStopRequested)
+  {
+    m_bStopRequested = false;
+    Stop(m_DeferredStopReason);
+  }
+}
+
 void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
 {
 #if PL_ENABLED(PL_NETWORK_PROFILER)
@@ -513,14 +522,7 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
   // Callbacks may stop the session. Keep the peer, clients and pooled event storage alive
   // until the current dispatch unwinds; never process the next event after that request.
   m_bUpdating = true;
-  PL_SCOPE_EXIT({
-    m_bUpdating = false;
-    if (m_bStopRequested)
-    {
-      m_bStopRequested = false;
-      Stop(m_DeferredStopReason);
-    }
-  });
+  PL_SCOPE_EXIT(FinishDispatch());
   float dt = GetWorld()->GetClock().GetTimeDiff().AsFloatInSeconds();
   plTime timeNow = plNetworkClock::Now();
 
@@ -544,6 +546,8 @@ void plNetworkWorldModule::OnUpdate(const UpdateContext& ctxt)
 
   // Starts a client connection that a resolved platform lobby join deferred to the world update.
   // Session::Update may intentionally start a deferred lobby connection.
+  if (m_bStopRequested)
+    return;
   m_bUpdating = false;
   m_Session.Update();
   m_bUpdating = true;
@@ -1516,6 +1520,8 @@ bool plNetworkWorldModule::StartPeer()
   m_Status = plNetworkConnectionState::Connecting;
 
   BroadcastNetworkStateChange();
+  if (m_bStopRequested)
+    return false;
 
   // Apply role-specific config defaults if not explicitly set
   plNetworkConfig config = m_Config;
@@ -1544,6 +1550,7 @@ bool plNetworkWorldModule::StartPeer()
   if (!m_pPeer)
   {
     plLog::Error("Failed to create network peer");
+    m_Role = plNetworkRoleEnum::Undefined;
     m_Status = plNetworkConnectionState::Offline;
     return false;
   }

@@ -326,6 +326,7 @@ private:
 
   bool StartPeer();
   void StopPeer();
+  void FinishDispatch();
 
   /// @brief Check for and disconnect inactive clients
   void CheckClientTimeouts();
