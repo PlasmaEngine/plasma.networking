@@ -1,10 +1,13 @@
 #include "NetworkTestPCH.h"
 
+#include <Core/World/RuntimeRole.h>
+#include <Foundation/Application/Application.h>
 #include <Foundation/IO/MemoryStream.h>
 #include <Foundation/Serialization/ReflectionSerializer.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
 #include <NetworkPlugin/Core/PlayScenario.h>
+#include <TestFramework/Utilities/TestLogInterface.h>
 
 #include "NetworkTestHarness.h"
 
@@ -12,6 +15,12 @@ using namespace NetworkTestHarness;
 
 namespace
 {
+  struct ListenerTestApp : plApplication
+  {
+    ListenerTestApp() : plApplication("ListenerTest") {}
+    Execution Run() override { return Execution::Quit; }
+  };
+
   /// Replaces the process command line for one test block.
   struct CommandLineScope
   {
@@ -169,6 +178,71 @@ PL_CREATE_SIMPLE_TEST(Network, CommandLineSessions)
       PL_LOCK(host.m_World.GetWriteMarker());
       host.m_pModule->Stop();
     }
+  }
+}
+
+PL_CREATE_SIMPLE_TEST(Network, RequiredListener)
+{
+  const auto previousRoles = plRuntimeRole::GetProcessRoles();
+  PL_SCOPE_EXIT(plRuntimeRole::SetProcessRoles(previousRoles));
+  plRuntimeRole::SetProcessRoles(plRuntimeRole::Server);
+  NetworkEndpoint running, candidate;
+  if (!PL_TEST_BOOL(running.StartAs(NetworkEndpoint::Role::Server, 0, true)))
+    return;
+  const plUInt16 uiPort = running.GetPort();
+  plStringBuilder port;
+  port.SetFormat("{}", uiPort);
+  CommandLineScope cmd({"-net.host", port.GetData()});
+  auto* pOriginalPeer = running.m_pModule->GetPeer();
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "An existing game-owned server is left running")
+  {
+    ListenerTestApp app;
+    plNetworkCommandLine::StartAutomaticSession(running.m_World, app);
+    PL_TEST_BOOL(!app.WasQuitRequested());
+    PL_TEST_INT(app.GetReturnCode(), 0);
+    PL_TEST_BOOL(running.m_pModule->GetPeer() == pOriginalPeer);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Only the dedicated automatic host treats a failed bind as fatal")
+  {
+    plTestLogInterface log;
+    plTestLogSystemScope logScope(&log);
+    log.ExpectMessage("Failed to create host on port", plLogMsgType::ErrorMsg, 3);
+    log.ExpectMessage("Networking: could not host", plLogMsgType::ErrorMsg, 3);
+    log.ExpectMessage("Failed to create session (StartHost failed)", plLogMsgType::ErrorMsg);
+
+    ListenerTestApp dedicated;
+    plNetworkCommandLine::StartAutomaticSession(candidate.m_World, dedicated);
+    PL_TEST_BOOL(dedicated.WasQuitRequested());
+    PL_TEST_INT(dedicated.GetReturnCode(), 1);
+    PL_TEST_BOOL(candidate.m_pModule->GetPeer() == nullptr);
+
+    ListenerTestApp priorFailure;
+    priorFailure.SetReturnCode(7);
+    plNetworkCommandLine::StartAutomaticSession(candidate.m_World, priorFailure);
+    PL_TEST_BOOL(priorFailure.WasQuitRequested());
+    PL_TEST_INT(priorFailure.GetReturnCode(), 7);
+
+    plRuntimeRole::SetProcessRoles(plRuntimeRole::Both);
+    ListenerTestApp listenServer;
+    plNetworkCommandLine::StartAutomaticSession(candidate.m_World, listenServer);
+    PL_TEST_BOOL(!listenServer.WasQuitRequested());
+    PL_TEST_INT(listenServer.GetReturnCode(), 0);
+    PL_TEST_BOOL(candidate.m_pModule->GetPeer() == nullptr);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "The released port can host a dedicated session")
+  {
+    plRuntimeRole::SetProcessRoles(plRuntimeRole::Server);
+    running.Stop();
+    ListenerTestApp app;
+    plNetworkCommandLine::StartAutomaticSession(candidate.m_World, app);
+    PL_TEST_BOOL(!app.WasQuitRequested());
+    PL_TEST_INT(app.GetReturnCode(), 0);
+    PL_TEST_BOOL(candidate.m_pModule->IsServer());
+    if (PL_TEST_BOOL(candidate.m_pModule->GetPeer() != nullptr))
+      PL_TEST_INT(candidate.GetPort(), uiPort);
   }
 }
 

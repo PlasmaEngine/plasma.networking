@@ -567,20 +567,40 @@ void plNetworkCommandLine::ApplyOptions(plNetworkConfig& inout_config)
 
 bool plNetworkCommandLine::StartSession(plWorld* pWorld)
 {
+  return TryStartSession(pWorld) == StartResult::Started;
+}
+
+void plNetworkCommandLine::StartAutomaticSession(plWorld& ref_world, plApplication& ref_app)
+{
+  const bool bRequiredListener = GetMode() == Mode::Host && !plRuntimeRole::GetProcessRoles().IsSet(plRuntimeRole::Client);
+  if (TryStartSession(&ref_world) == StartResult::Failed && bRequiredListener)
+  {
+    // No game is reachable. Let the process manager see the failure instead of reporting a running scene forever.
+    if (ref_app.GetReturnCode() == 0)
+      ref_app.SetReturnCode(1);
+    ref_app.RequestQuit();
+  }
+}
+
+plNetworkCommandLine::StartResult plNetworkCommandLine::TryStartSession(plWorld* pWorld)
+{
   const Mode mode = GetMode();
   if (mode == Mode::None || pWorld == nullptr)
-    return false;
+    return StartResult::Skipped;
 
   PL_LOCK(pWorld->GetWriteMarker());
 
   plNetworkWorldModule* pModule = pWorld->GetOrCreateModule<plNetworkWorldModule>();
   if (pModule == nullptr)
-    return false;
+  {
+    plLog::Error("Networking: cannot start the requested session without a network world module.");
+    return StartResult::Failed;
+  }
 
   if (pModule->GetRole() != plNetworkRoleEnum::Undefined || pModule->GetPeer() != nullptr)
   {
     // the game started a session of its own
-    return false;
+    return StartResult::Skipped;
   }
 
   plNetworkConfig config = pModule->GetNetworkConfig();
@@ -591,7 +611,7 @@ bool plNetworkCommandLine::StartSession(plWorld* pWorld)
   if (mode == Mode::Connect)
   {
     plLog::Info("Networking: joining {}:{} ({}).", config.m_sServerAddress, config.m_uiServerPort, config.GetDriverName());
-    return pSession->JoinSession(config);
+    return pSession->JoinSession(config) ? StartResult::Started : StartResult::Failed;
   }
 
   pSession->SetMaxPlayers(config.m_uiConnectionLimit);
@@ -622,7 +642,7 @@ bool plNetworkCommandLine::StartSession(plWorld* pWorld)
     plLog::Error("Networking: could not host on {}:{}. Is the port in use?", config.m_sServerAddress, config.m_uiServerPort);
   }
 
-  return bStarted;
+  return bStarted ? StartResult::Started : StartResult::Failed;
 }
 
 void plNetworkCommandLine::SetAutoStartEnabled(bool bEnabled)
@@ -667,7 +687,7 @@ PL_ON_GLOBAL_EVENT(GameApp_BeginAppTick)
     return;
 
   s_pStartedWorld = pWorld;
-  plNetworkCommandLine::StartSession(pWorld);
+  plNetworkCommandLine::StartAutomaticSession(*pWorld, *pApp);
 }
 
 PL_STATICLINK_FILE(NetworkPlugin, NetworkPlugin_Core_Implementation_NetworkCommandLine);

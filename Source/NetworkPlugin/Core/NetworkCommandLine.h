@@ -3,6 +3,7 @@
 #include <NetworkPlugin/NetworkPluginDLL.h>
 
 struct plNetworkConfig;
+class plApplication;
 class plWorld;
 
 /// \brief Starts a session from the command line, so a server and its clients can be launched without game code.
@@ -39,7 +40,21 @@ public:
   /// Returns false when nothing was started.
   static bool StartSession(plWorld* pWorld);
 
+  /// \brief The main-world startup path. A dedicated process that cannot satisfy -net.host exits with an error.
+  /// An existing game session is left alone. Manual StartSession callers retain control over failure handling.
+  static void StartAutomaticSession(plWorld& ref_world, plApplication& ref_app);
+
   /// \brief Turns the automatic start on the main world off (or back on).
   static void SetAutoStartEnabled(bool bEnabled);
   static bool IsAutoStartEnabled();
+
+private:
+  enum class StartResult : plUInt8
+  {
+    Skipped,
+    Started,
+    Failed,
+  };
+
+  static StartResult TryStartSession(plWorld* pWorld);
 };
