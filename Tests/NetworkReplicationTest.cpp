@@ -3,6 +3,7 @@
 #include <Core/World/World.h>
 #include <NetworkPlugin/Components/NetworkedPropertiesComponent.h>
 #include <NetworkPlugin/Components/NetworkedTransformComponent.h>
+#include <TestFramework/Utilities/TestLogInterface.h>
 
 #include "NetworkTestHarness.h"
 
@@ -261,4 +262,113 @@ PL_CREATE_SIMPLE_TEST(Network, TwoClientReplication)
         return;
     }
   }
+}
+
+PL_CREATE_SIMPLE_TEST(Network, PropertyTargets)
+{
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Removing a sibling does not retarget its binding to a replacement")
+  {
+    NetworkEndpoint endpoint;
+    auto& replica = endpoint.AddReplica("Target", plReplicateAuthority::Server);
+    PL_LOCK(endpoint.m_World.GetWriteMarker());
+    auto* pProperties = replica.m_pProperties;
+    replica.m_pTarget->m_iValue = 37;
+    plUInt8 bytes[128] = {};
+    plNetworkMessage before(bytes, 0, PL_ARRAY_SIZE(bytes), 0, 0);
+    pProperties->NetworkSerializeForClient(before, 1, true);
+    PL_TEST_BOOL(!before.HasWriteError());
+
+    // A retained interpolation target must also disappear with its component.
+    pProperties->m_fInterpolationTime = 10.0f;
+    before.m_uiPosition = 0;
+    pProperties->NetworkDeserialize(before);
+    replica.m_pTarget->GetOwningManager()->DeleteComponent(replica.m_pTarget);
+    endpoint.m_World.Update();
+    auto* pReplacement = AddComponent<plNetworkReplicaTargetComponent>(endpoint.m_World, replica.m_pObject);
+    pReplacement->m_iValue = 91;
+    endpoint.m_World.Update();
+
+    plUInt8 initialBytes[128] = {};
+    plNetworkMessage initial(initialBytes, 0, PL_ARRAY_SIZE(initialBytes), 0, 0);
+    pProperties->NetworkSerializeForClient(initial, 2, true);
+    initial.m_uiPosition = 0;
+    PL_TEST_INT(initial.ReadUInt32(), 0);
+
+    before.m_uiPosition = 0;
+    pProperties->NetworkDeserialize(before);
+    PL_TEST_BOOL(!before.HasReadError());
+    PL_TEST_INT(before.m_uiPosition, before.m_uiLength);
+    PL_TEST_INT(pReplacement->m_iValue, 91);
+
+    plNetworkMessage after(bytes, 0, PL_ARRAY_SIZE(bytes), 0, 0);
+    pProperties->NetworkSerializeForClient(after, 1, true);
+    after.m_uiPosition = 0;
+    PL_TEST_INT(after.ReadUInt32(), 0);
+  }
+}
+
+PL_CREATE_SIMPLE_TEST(Network, ColdReplicationProfile)
+{
+  plTestLogInterface log;
+  plTestLogSystemScope logScope(&log, true);
+  log.ExpectMessage("Missing Resource of Type 'plNetworkReplicationProfileResource'", plLogMsgType::SeriousWarningMsg);
+  log.ExpectMessage("Could not load replication profile 'NetworkTest/AbsentProfile'", plLogMsgType::WarningMsg);
+  PL_SCOPE_EXIT(plResourceManager::FreeAllUnusedResources());
+
+  // The first serialization of a spawned object can precede OnSimulationStarted. Do not preload this profile.
+  const char* szProfile = "NetworkTest/ColdOwnerOnly";
+  plUniquePtr<plResourceLoaderFromMemory> pLoader = PL_DEFAULT_NEW(plResourceLoaderFromMemory);
+  pLoader->m_sResourceDescription = szProfile;
+  {
+    plMemoryStreamWriter stream(&pLoader->m_CustomData);
+    stream << plString(szProfile);
+    plAssetFileHeader header;
+    header.SetFileHashAndVersion(1, 1);
+    header.Write(stream).IgnoreResult();
+    plNetworkReplicationProfileDescriptor descriptor;
+    descriptor.m_Target = plReplicateTarget::OwnerOnly;
+    descriptor.Save(stream);
+  }
+  auto profile = plResourceManager::GetExistingResourceOrCreateAsync<plNetworkReplicationProfileResource>(szProfile, std::move(pLoader));
+  if (!PL_TEST_BOOL(profile.IsValid()))
+    return;
+
+  struct MissingProfileLoader : plResourceTypeLoader
+  {
+    plResourceLoadData OpenDataStream(const plResource*) override { return {}; }
+    void CloseDataStream(const plResource*, const plResourceLoadData&) override {}
+  };
+  const char* szMissing = "NetworkTest/AbsentProfile";
+  auto missing = plResourceManager::GetExistingResourceOrCreateAsync<plNetworkReplicationProfileResource>(
+    szMissing, PL_DEFAULT_NEW(MissingProfileLoader));
+  if (!PL_TEST_BOOL(missing.IsValid()))
+    return;
+
+  NetworkEndpoint endpoint;
+  PL_LOCK(endpoint.m_World.GetWriteMarker());
+  auto* pObject = endpoint.m_pComponent->GetOwner();
+  AddComponent<plNetworkReplicaTargetComponent>(endpoint.m_World, pObject);
+  auto* pProperties = AddComponent<plNetworkedPropertiesComponent>(endpoint.m_World, pObject);
+  ReplicateTarget(pProperties, plReplicateAuthority::Server);
+  pProperties->m_Properties[0].m_sProfile = szProfile;
+  auto& tags = pProperties->m_Properties.ExpandAndGetRef();
+  tags.m_sComponentType = "plGameObject";
+  tags.m_sProperty = "Tags";
+  tags.m_sProfile = szProfile;
+  auto disabled = pProperties->m_Properties[0];
+  disabled.m_sProfile = szMissing;
+  pProperties->m_Properties.PushBack(disabled);
+
+  auto mask = [&](plUInt32 uiRecipient) {
+    plUInt8 bytes[256] = {};
+    plNetworkMessage message(bytes, 0, PL_ARRAY_SIZE(bytes), 0, 0);
+    pProperties->NetworkSerializeForClient(message, uiRecipient, true);
+    PL_TEST_BOOL(!message.HasWriteError());
+    message.m_uiPosition = 0;
+    return message.ReadUInt32();
+  };
+  PL_TEST_INT(mask(1), 2); // A non-owner receives Position only.
+  PL_TEST_INT(mask(0), 7); // The server receives Value, Position and Tags. The missing profile stays disabled.
+  endpoint.m_World.Update();
+  PL_TEST_INT(mask(1), 2);
 }

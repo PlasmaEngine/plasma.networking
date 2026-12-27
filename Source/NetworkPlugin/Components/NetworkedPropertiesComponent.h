@@ -88,13 +88,14 @@ private:
       GameObjectTags
     };
 
-    void* m_pInstance = nullptr;
+    plComponentHandle m_hComponent; ///< Invalid for properties of the owning game object.
     const plAbstractMemberProperty* m_pProperty = nullptr;
     plVariantType::Enum m_VariantType = plVariantType::Invalid;
     plVariant m_LastObserved;
     bool m_bResolved = false;
     Kind m_Kind = Kind::Invalid;
-    plNetworkReplicationProfileResourceHandle m_hProfile;
+    bool m_bHasProfile = false;
+    plNetworkReplicationProfileDescriptor m_Profile; ///< Stable encoding and recipient policy for this binding.
 
     // receive-side smoothing state
     plVariant m_InterpStart;
