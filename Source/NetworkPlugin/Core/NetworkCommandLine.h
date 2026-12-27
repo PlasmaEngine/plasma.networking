@@ -9,7 +9,9 @@ class plWorld;
 /// \brief Starts a session from the command line, so a server and its clients can be launched without game code.
 ///
 /// - `-net.host [port]` hosts on the main world as soon as its scene is up: a dedicated server (PlasmaServer, Player
-///   -dedicatedServer) runs a server, any other process a listen server (host with a local player).
+///   -headless -net.dedicated) runs a server, any other process a listen server (host with a local player).
+/// - `-net.dedicated` makes a Player that runs with `-headless` a dedicated server, as PlasmaServer is: it has no local
+///   player and leaves client content out of the scenes it loads.
 /// - `-net.connect <address[:port]>` joins a session. The process then runs as a client only: content marked ServerOnly
 ///   is left out of the scenes it loads.
 /// - `-net.maxplayers <n>` limits the connections of a host.

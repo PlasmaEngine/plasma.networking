@@ -217,6 +217,14 @@ plResult plPlayScenarioRunner::Start(plStringView sScenarioKey, plDocument* pDoc
     return PL_FAILURE;
   }
 
+  bool bServerInPlayer = false;
+  if (CheckPrograms(desc, bServerInPlayer, sProblem).Failed())
+  {
+    plLog::Error("Play Scenario: {}", sProblem);
+    plEditorUiServices::MessageBoxWarning(plFmt("The Play Scenario cannot start.\n\n{}", sProblem));
+    return PL_FAILURE;
+  }
+
   StopAll();
   SetCurrentScenario(sScenarioKey);
 
@@ -236,7 +244,10 @@ plResult plPlayScenarioRunner::Start(plStringView sScenarioKey, plDocument* pDoc
     plStringBuilder sDataDir = pCurator->FindDataDirectoryForAsset(pScene->GetDocumentPath());
     plStringBuilder sScene = pScene->GetAssetDocumentManager()->GetAbsoluteOutputFileName(pScene->GetAssetDocumentTypeDescriptor(), pScene->GetDocumentPath(), "");
     if (sScene.MakeRelativeTo(sDataDir).Failed())
+    {
+      plEditorUiServices::MessageBoxWarning(plFmt("The Play Scenario cannot start: the exported scene '{}' is not in the data directory '{}'.", sScene, sDataDir));
       return PL_FAILURE;
+    }
     sScene.MakeCleanPath();
     context.m_sScene = sScene;
   }
@@ -284,17 +295,28 @@ plResult plPlayScenarioRunner::Start(plStringView sScenarioKey, plDocument* pDoc
 
   context.m_CommonArguments.PushBack("-profile");
   context.m_CommonArguments.PushBack(pCurator->GetActiveAssetProfile()->GetConfigName());
-  if (plCommandLineUtils::GetGlobalInstance()->HasOption("-renderer"))
-  {
-    context.m_CommonArguments.PushBack("-renderer");
-    context.m_CommonArguments.PushBack(plCommandLineUtils::GetGlobalInstance()->GetStringOption("-renderer"));
-  }
 
   plDynamicArray<plPlayScenarioLaunch> launches;
   if (plPlayScenario::BuildLaunches(desc, context, launches, sProblem).Failed())
   {
     plEditorUiServices::MessageBoxWarning(plFmt("The Play Scenario cannot run: {}", sProblem));
     return PL_FAILURE;
+  }
+
+  for (plPlayScenarioLaunch& launch : launches)
+  {
+    if (bServerInPlayer && launch.m_Role == plPlayScenarioRole::DedicatedServer)
+    {
+      plLog::Info("Play Scenario: this engine has no PlasmaServer, so the Player runs '{}' without a window.", launch.m_sInstanceName);
+      plPlayScenario::RunServerInPlayer(launch);
+    }
+
+    // the editor's renderer, for the windows only: named to a headless process, it would open a GPU device there
+    if (launch.m_bWindowed && plCommandLineUtils::GetGlobalInstance()->HasOption("-renderer"))
+    {
+      launch.m_Arguments.PushBack("-renderer");
+      launch.m_Arguments.PushBack(plCommandLineUtils::GetGlobalInstance()->GetStringOption("-renderer"));
+    }
   }
 
   m_Desc = desc;
@@ -317,6 +339,15 @@ plResult plPlayScenarioRunner::Start(plStringView sScenarioKey, plDocument* pDoc
   {
     if (instance.m_Launch.m_bIsServer || !bHasServer)
       Launch(instance);
+
+    if (instance.m_Launch.m_bIsServer && instance.m_State == State::Failed)
+    {
+      GiveUpWaitingClients();
+      m_bClientsReleased = true;
+      Broadcast();
+      plEditorUiServices::MessageBoxWarning(plFmt("The Play Scenario cannot start: its server '{}' did not start, so no clients were started either. The log says more.", instance.m_Launch.m_sInstanceName));
+      return PL_FAILURE;
+    }
   }
 
   m_ServerLaunched = plTime::Now();
@@ -369,9 +400,58 @@ plResult plPlayScenarioRunner::WriteWindowConfig(const Instance& instance, plUIn
   return wnd.SaveToDDL(out_sFile);
 }
 
+plString plPlayScenarioRunner::FindProgram(plStringView sName)
+{
+  // a program it does not find comes back as the bare file name, which plOSFile does not take
+  const plString sPath = plEditorApp::GetSingleton()->FindToolApplication(plString(sName).GetData());
+  return plPathUtils::IsAbsolutePath(sPath) && plOSFile::ExistsFile(sPath) ? sPath : plString();
+}
+
+plResult plPlayScenarioRunner::CheckPrograms(const plPlayScenarioDesc& desc, bool& out_bServerInPlayer, plStringBuilder& out_sProblem)
+{
+  bool bNeedsPlayer = false;
+  bool bNeedsServer = false;
+  for (const plPlayScenarioInstance& instance : desc.m_Instances)
+  {
+    if (instance.m_Role == plPlayScenarioRole::DedicatedServer)
+      bNeedsServer = true;
+    else
+      bNeedsPlayer = true;
+  }
+
+  out_bServerInPlayer = bNeedsServer && FindProgram("PlasmaServer").IsEmpty();
+
+  if ((bNeedsPlayer || out_bServerInPlayer) && FindProgram("Player").IsEmpty())
+  {
+    out_sProblem = "The Player program is missing from this engine, and every game window needs it. Install the engine again. "
+                   "If you build the engine yourself, build the target 'Player'.";
+    return PL_FAILURE;
+  }
+
+  return PL_SUCCESS;
+}
+
+void plPlayScenarioRunner::GiveUpWaitingClients()
+{
+  for (Instance& instance : m_Instances)
+  {
+    if (instance.m_State == State::Waiting)
+      instance.m_State = State::Failed;
+  }
+
+  ++m_uiVersion;
+}
+
 void plPlayScenarioRunner::Launch(Instance& ref_instance)
 {
-  const plString sExecutable = plEditorApp::GetSingleton()->FindToolApplication(ref_instance.m_Launch.m_sExecutable);
+  const plString sExecutable = FindProgram(ref_instance.m_Launch.m_sExecutable);
+  if (sExecutable.IsEmpty())
+  {
+    plLog::Error("Play Scenario: '{}' did not start: the program {} is missing from this engine.", ref_instance.m_Launch.m_sInstanceName, ref_instance.m_Launch.m_sExecutable);
+    ref_instance.m_State = State::Failed;
+    ++m_uiVersion;
+    return;
+  }
 
   plProcessOptions opt;
   opt.m_sProcess = sExecutable;
@@ -430,10 +510,9 @@ void plPlayScenarioRunner::Launch(Instance& ref_instance)
   opt.BuildCommandLineString(sCmd);
   plLog::Info("Play Scenario: starting {}: {} {}", ref_instance.m_Launch.m_sInstanceName, sExecutable, sCmd);
 
-  if (sExecutable.IsEmpty() || !plOSFile::ExistsFile(sExecutable) || m_pGroup->Launch(opt).Failed())
+  if (m_pGroup->Launch(opt).Failed())
   {
-    plLog::Error("Play Scenario: '{}' could not start {}. Build the {} target first.", ref_instance.m_Launch.m_sInstanceName,
-      ref_instance.m_Launch.m_sExecutable, ref_instance.m_Launch.m_sExecutable);
+    plLog::Error("Play Scenario: '{}' did not start: the program {} could not be run.", ref_instance.m_Launch.m_sInstanceName, sExecutable);
     ref_instance.m_State = State::Failed;
     ++m_uiVersion;
     return;
@@ -634,10 +713,12 @@ void plPlayScenarioRunner::Tick()
   }
 
   // the clients go once the server listens, or after a minute without it saying so
+  bool bServerEndedEarly = false;
   if (!m_bClientsReleased)
   {
     bool bServerReady = false;
     bool bServerGone = false;
+    bool bStoppedByUser = false;
     for (const Instance& instance : m_Instances)
     {
       if (!instance.m_Launch.m_bIsServer)
@@ -645,6 +726,7 @@ void plPlayScenarioRunner::Tick()
 
       bServerReady |= instance.m_bListening;
       bServerGone |= instance.m_State != State::Starting && instance.m_State != State::Running;
+      bStoppedByUser |= instance.m_State == State::Stopped;
     }
 
     const bool bTimedOut = plTime::Now() - m_ServerLaunched > s_ServerTimeout;
@@ -656,11 +738,8 @@ void plPlayScenarioRunner::Tick()
       if (bServerGone && !bServerReady)
       {
         plLog::Error("Play Scenario: the server ended before it listened; the clients are not started.");
-        for (Instance& instance : m_Instances)
-        {
-          if (instance.m_State == State::Waiting)
-            instance.m_State = State::Failed;
-        }
+        GiveUpWaitingClients();
+        bServerEndedEarly = !bStoppedByUser;
       }
       else
       {
@@ -684,6 +763,10 @@ void plPlayScenarioRunner::Tick()
   }
 
   Broadcast();
+
+  // last: the editor goes on ticking while the message is open
+  if (bServerEndedEarly)
+    plEditorUiServices::MessageBoxWarning("The server of the Play Scenario ended before anybody could join, so no clients were started. The log says why.");
 }
 
 void plPlayScenarioRunner::StopInstance(plUInt32 uiInstance)

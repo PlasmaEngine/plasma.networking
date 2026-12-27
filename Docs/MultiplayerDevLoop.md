@@ -20,6 +20,7 @@ Any game application that loads plasma.networking starts or joins a session from
 | Option | What it does |
 | --- | --- |
 | `-net.host [port]` | Hosts a session on the main world: a dedicated server on PlasmaServer, a listen server elsewhere. Port 7777 by default. |
+| `-net.dedicated` | Makes a Player that runs with `-headless` a dedicated server, as PlasmaServer is: it has no local player and loads no `ClientOnly` content. |
 | `-net.connect <address[:port]>` | Joins a session as a client. The process then loads no `ServerOnly` content. |
 | `-net.maxplayers <n>` | The connection limit of a hosted session. |
 | `-net.public` | A host listens on every network. Without it a development build only accepts connections from this machine. |
@@ -33,6 +34,12 @@ A server and two headless clients on one machine:
 PlasmaServer -project <project> -scene <scene> -instance srv -net.host 7777 -statusfile srv.json
 Player -project <project> -scene <scene> -headless -instance cl1 -net.connect 127.0.0.1:7777
 Player -project <project> -scene <scene> -headless -instance cl2 -net.connect 127.0.0.1:7777
+```
+
+An engine without PlasmaServer runs the server with the Player:
+
+```
+Player -headless -net.dedicated -project <project> -scene <scene> -instance srv -net.host 7777 -statusfile srv.json
 ```
 
 `-instance` names a process so its log, crash dumps and user data do not collide with its siblings', and so its saved
@@ -52,7 +59,10 @@ each client is its own game window that connects to the server. The prompt expla
 | --- | --- |
 | Solo | One windowed listen server and nobody else. |
 | Listen server | A windowed listen server and the chosen number of windowed clients. |
-| Dedicated server | PlasmaServer and the chosen number of windowed clients. |
+| Dedicated server | PlasmaServer and the chosen number of windowed clients. The server has no window. |
+
+An engine that has no PlasmaServer runs the dedicated server with the Player (`-headless -net.dedicated`). If a program
+that the scenario needs is missing, a message says which one and nothing starts.
 
 The client count stays when the mode changes. The windows are tiled in the smallest near-square grid that holds them
 all (2x2 for four, 3x3 for nine), so they shrink as the count grows. A scenario opens at most 64 windows, the listen
