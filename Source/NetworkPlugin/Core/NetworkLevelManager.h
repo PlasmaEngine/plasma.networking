@@ -27,7 +27,8 @@ struct plNetworkLevelState
 /// Server flow:
 ///   1. Call RequestLevelLoad(path) to send LevelLoad to all clients
 ///   2. Clients receive LevelLoad, begin async load, then send LevelLoadComplete
-///   3. When all clients ack (or timeout), server sends LevelStart
+///   3. Start once all clients acknowledge the level. At the deadline, start only those already loaded.
+///      A slower client gets current state and a personal LevelStart when its load completes.
 ///
 /// Late-joiner flow:
 ///   On new client connect, if a level is active, server sends LevelLoad for current level.
@@ -95,7 +96,7 @@ public:
   PL_NODISCARD bool AreAllClientsLoaded() const;
 
 private:
-  /// @brief (Server) Send LevelStart to all connected clients
+  /// @brief (Server) Start the level locally and on every client that has finished loading.
   void BroadcastLevelStart();
 
   /// @brief (Server) Send LevelStart to a specific client
@@ -104,6 +105,7 @@ private:
   plNetworkWorldModule* m_pNetworkModule = nullptr;
 
   plNetworkLevelState::Enum m_State = plNetworkLevelState::None;
+  bool m_bAwaitingAllLoaded = false; ///< The server started at the deadline with clients still loading.
   plString m_sCurrentLevelPath;
   plUInt64 m_uiLoadGeneration = 0;
 

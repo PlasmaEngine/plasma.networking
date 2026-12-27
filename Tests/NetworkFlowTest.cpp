@@ -1,10 +1,37 @@
 #include "NetworkTestPCH.h"
 
 #include <NetworkPlugin/Core/NetworkLevelManager.h>
+#include <NetworkPlugin/Core/NetworkMessages.h>
 
 #include "NetworkTestHarness.h"
 
 using namespace NetworkTestHarness;
+
+class plNetworkTravelProbe;
+using plNetworkTravelProbeManager = plComponentManager<plNetworkTravelProbe>;
+
+class plNetworkTravelProbe : public plComponent
+{
+  PL_DECLARE_COMPONENT_TYPE(plNetworkTravelProbe, plComponent, plNetworkTravelProbeManager);
+
+public:
+  void OnAllLoaded(plMsgNetworkAllClientsLoaded&) { ++m_uiAllLoaded; }
+  void OnLevelStart(plMsgNetworkLevelStart&) { ++m_uiStarts; }
+
+  plUInt32 m_uiAllLoaded = 0;
+  plUInt32 m_uiStarts = 0;
+};
+
+PL_BEGIN_COMPONENT_TYPE(plNetworkTravelProbe, 1, plComponentMode::Dynamic)
+{
+  PL_BEGIN_MESSAGEHANDLERS
+  {
+    PL_MESSAGE_HANDLER(plMsgNetworkAllClientsLoaded, OnAllLoaded),
+    PL_MESSAGE_HANDLER(plMsgNetworkLevelStart, OnLevelStart),
+  }
+  PL_END_MESSAGEHANDLERS;
+}
+PL_END_COMPONENT_TYPE
 
 namespace
 {
@@ -415,6 +442,53 @@ PL_CREATE_SIMPLE_TEST(Network, ClientOwnedState)
 
 PL_CREATE_SIMPLE_TEST(Network, LevelTravel)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A slow client gets state and starts only after acknowledging the level")
+  {
+    NetworkEndpoint host, fast, slow;
+    const Pumped all({&host, &fast, &slow});
+    for (NetworkEndpoint* pEndpoint : {&host, &fast, &slow})
+      pEndpoint->AddReplica("TravelCrate", plReplicateAuthority::Server);
+    if (!PL_TEST_BOOL(ConnectAll(all, host, {&fast, &slow})))
+      return;
+
+    auto* pHostLevel = host.m_pModule->GetLevelManager();
+    auto* pFastLevel = fast.m_pModule->GetLevelManager();
+    auto* pSlowLevel = slow.m_pModule->GetLevelManager();
+    plNetworkTravelProbe* pProbe = nullptr;
+    {
+      PL_LOCK(host.m_World.GetWriteMarker());
+      pProbe = AddComponent<plNetworkTravelProbe>(host.m_World, host.m_pComponent->GetOwner());
+      host.m_World.Update();
+      pHostLevel->RequestLevelLoad("SecondLevel", 30.0f);
+    }
+    if (!PL_TEST_BOOL(PumpAll(all, [&] { return pFastLevel->GetState() == plNetworkLevelState::Loading &&
+                                                pSlowLevel->GetState() == plNetworkLevelState::Loading; })))
+      return;
+    {
+      PL_LOCK(host.m_World.GetWriteMarker());
+      pHostLevel->HandleLevelLoadComplete(fast.m_pModule->GetLocalClientID(), pHostLevel->GetLoadGeneration());
+      pHostLevel->Update(31.0f);
+    }
+    PL_TEST_BOOL(PumpAll(all, [&] { return pFastLevel->GetState() == plNetworkLevelState::Ready; }));
+    PL_TEST_BOOL(pHostLevel->GetState() == plNetworkLevelState::Ready);
+    PL_TEST_BOOL(!pHostLevel->AreAllClientsLoaded());
+    PL_TEST_BOOL(pSlowLevel->GetState() == plNetworkLevelState::Loading);
+    PL_TEST_INT(pProbe->m_uiStarts, 1);
+    PL_TEST_INT(pProbe->m_uiAllLoaded, 0);
+
+    // The slow client's scene replaced its copy of this state. No further host edit should be needed.
+    SetSceneValue(slow, 0, 99);
+    {
+      PL_LOCK(slow.m_World.GetWriteMarker());
+      pSlowLevel->NotifyLoadComplete();
+    }
+    PL_TEST_BOOL(PumpAll(all, [&] { return pSlowLevel->GetState() == plNetworkLevelState::Ready &&
+                                           SceneValue(slow, 0) == SceneValue(host, 0); }));
+    PL_TEST_BOOL(pHostLevel->AreAllClientsLoaded());
+    PL_TEST_BOOL(PumpAll(all, [&] { return pProbe->m_uiAllLoaded == 1; }));
+    PL_TEST_INT(pProbe->m_uiStarts, 1);
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "D03: scene state set before a client loaded the level reaches it")
   {
     NetworkEndpoint host, a;
