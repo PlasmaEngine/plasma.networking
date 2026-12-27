@@ -234,7 +234,7 @@ public:
   /// @brief Sync all component states to a newly connected client
   void SyncComponentStatesToClient(plNetworkClient* pClient);
 
-  /// @brief Sync a specific component's state to a client
+  /// @brief Send an initial snapshot. A failed write gets up to three retries for this client and component.
   void SyncComponentStateToClient(plNetworkComponent* pComponent, plNetworkClient* pClient);
 
   //////////////////////////////////////////////////////////////////////////
@@ -316,9 +316,19 @@ private:
   void RemoveClient(plNetworkClient* pClient, bool bNotify);
 
   bool IsReplicationTick(plTime now);
+  plResult CountQueuedBytes(plResult queued, plUInt32 uiBytes);
   bool ShouldSendComponent(plNetworkComponent* pComponent) const;
   plResult SendComponentState(plNetworkComponent* pComponent);
   void ReplicateDirtyComponents();
+
+  struct InitialStateRetry
+  {
+    plComponentHandle m_hComponent;
+    plUInt32 m_uiConnectionID = 0;
+    plUInt8 m_uiRetries = 0;
+    plTime m_NextAttempt;
+  };
+  void RetryInitialStates(plTime now);
 
   void HandleHandshake(plNetworkEvent& event, plNetworkClient* pClient);
   void HandleHandshakeReply(plNetworkEvent& event, plNetworkClient* pClient);
@@ -385,6 +395,7 @@ private:
   plHashTable<plUInt32, plDynamicArray<HeldMessage>> m_HeldMessages;
   plDynamicArray<plUInt32> m_HeldReady; ///< Components that started and have held messages, in the order they started.
   plUInt32 m_uiHeldBytes = 0;
+  plHashTable<plUInt64, InitialStateRetry> m_InitialStateRetries; ///< Client ID and component NetID, one entry per pair.
 
   /// @brief Object manager for spawn/despawn
   plNetworkObjectManager m_ObjectManager;
