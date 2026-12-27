@@ -209,14 +209,14 @@ public:
   static plUInt32 TimeSyncRecordCount(plNetworkWorldModule* pModule) { return pModule->GetNetworkTime()->m_LastServerResponseByClient.GetCount(); }
   static plUInt32 BandwidthStateCount(plNetworkWorldModule* pModule) { return pModule->GetBandwidthManager()->m_ComponentStates.GetCount(); }
   static plUInt32 FreeMessageCount(plNetworkPeer* pPeer) { return pPeer->m_MessagePool.GetCount(); }
-  static plResult Platform(plDriverPlatform& driver, plPlatformTransport* pTransport, plNetworkPeer* pPeer)
+  static plResult Platform(plDriverPlatform& driver, plPlatformTransport* pTransport, plNetworkPeer* pPeer, plUInt32 uiConnectionLimit = 1)
   {
     if (driver.ClaimTransport(pTransport).Failed())
       return PL_FAILURE;
 
     driver.m_pNetworkPeer = pPeer;
     driver.m_bListening = true;
-    driver.m_Config.m_uiConnectionLimit = 1;
+    driver.m_Config.m_uiConnectionLimit = uiConnectionLimit;
     return PL_SUCCESS;
   }
 };

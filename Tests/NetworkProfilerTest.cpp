@@ -7,6 +7,8 @@
 #include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Types/Uuid.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
+#include <GameEngine/PlatformServices/Backends/MockPlatformBackend.h>
+#include <GameEngine/PlatformServices/PlatformServices.h>
 #include <NetworkPlugin/Core/NetworkCommandLine.h>
 #include <NetworkPlugin/Core/NetworkProfileAnalysis.h>
 #include <NetworkPlugin/Core/NetworkProfiler.h>
@@ -51,6 +53,76 @@ namespace
     return sample;
   }
 } // namespace
+
+PL_CREATE_SIMPLE_TEST(Network, PlatformTraffic)
+{
+  // The mock echoes only the local user. A second user receives a different payload without echoing it.
+  plPlatformServices hub;
+  plMockPlatformBackend transport;
+  if (!PL_TEST_BOOL(transport.Initialize(hub).Succeeded()))
+    return;
+  PL_SCOPE_EXIT(transport.Shutdown());
+  transport.SetLatency(plTime::MakeZero());
+  auto friends = transport.QueryFriends();
+  transport.Tick();
+  if (!PL_TEST_BOOL(friends->Succeeded() && !friends->GetResult().m_Users.IsEmpty()))
+    return;
+
+  plNetworkConfig config;
+  config.m_sServerAddress = "127.0.0.1";
+  config.m_bLoopbackOnly = true;
+  auto* pPeer = plNetworkPeer::CreatePeer(config);
+  if (!PL_TEST_BOOL(pPeer != nullptr))
+    return;
+  PL_SCOPE_EXIT(plNetworkPeer::DestroyPeer(pPeer));
+  plDriverPlatform driver;
+  if (!PL_TEST_BOOL(plNetworkTestAccess::Platform(driver, &transport, pPeer, 2).Succeeded()))
+    return;
+
+  const auto remote = friends->GetResult().m_Users[0].m_Id;
+  plNetworkEvent event;
+  if (!PL_TEST_BOOL(transport.Connect(transport.GetLocalUser().m_Id).Succeeded() && driver.PopEvent(event).Succeeded()))
+    return;
+  const auto first = event.m_Sender;
+  if (!PL_TEST_BOOL(transport.Connect(remote).Succeeded() && driver.PopEvent(event).Succeeded()))
+    return;
+  const auto second = event.m_Sender;
+  PL_TEST_BOOL(first.m_uiConnectionID != second.m_uiConnectionID);
+
+  plUInt8 data[5] = {};
+  const auto channel = plNetworkChannelTypeEnum::ReliableOrdered;
+  driver.SendMessages(channel, plNetworkMessage(data, 0, 5, 3, 0), first);
+  driver.SendMessages(channel, plNetworkMessage(data, 0, 5, 5, 0), second);
+  plDynamicArray<plNetworkConnection> both;
+  both.PushBack(first);
+  both.PushBack(second);
+  driver.SendMessages(channel, plNetworkMessage(data, 0, 5, 2, 0), both);
+  for (plUInt32 i = 0; i < 2; ++i)
+  {
+    if (!PL_TEST_BOOL(driver.PopEvent(event).Succeeded() && event.m_EventType == plNetworkEventTypeEnum::Message))
+      return;
+    PL_TEST_INT(event.m_Sender.m_uiConnectionID, first.m_uiConnectionID);
+    pPeer->DestroyMessage(event.m_Message);
+  }
+
+  PL_TEST_INT(driver.GetStats(first).m_uiTotalBytesSent, 5);
+  PL_TEST_INT(driver.GetStats(second).m_uiTotalBytesSent, 7);
+  PL_TEST_INT(driver.GetStats(first).m_uiTotalBytesReceived, 5);
+  PL_TEST_INT(driver.GetStats(second).m_uiTotalBytesReceived, 0);
+  PL_TEST_INT(driver.GetStats(second).m_uiTotalPacketsSent, 2);
+  PL_TEST_INT(driver.GetStats().m_uiTotalPacketsSent, 4);
+  PL_TEST_INT(driver.GetStats().m_uiTotalBytesSent, 12);
+  PL_TEST_INT(driver.GetStats().m_uiTotalBytesReceived, 5);
+
+  transport.Disconnect(remote);
+  // The provider is already disconnected but the driver has not consumed the notification yet.
+  driver.SendMessages(channel, plNetworkMessage(data, 0, 5, 3, 0), second);
+  PL_TEST_INT(driver.GetStats(second).m_uiTotalBytesSent, 7);
+  PL_TEST_BOOL(driver.PopEvent(event).Succeeded() && event.m_EventType == plNetworkEventTypeEnum::Disconnected);
+  PL_TEST_INT(driver.GetStats(second).m_uiTotalBytesSent, 0);
+  PL_TEST_INT(driver.GetStats(first).m_uiTotalBytesSent, 5);
+  PL_TEST_INT(driver.GetStats().m_uiTotalBytesSent, 12);
+}
 
 PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 {
@@ -187,6 +259,29 @@ PL_CREATE_SIMPLE_TEST(Network, TrafficTab)
 
 PL_CREATE_SIMPLE_TEST(Network, Profiler)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "A retired ENet connection stops contributing to the profiler")
+  {
+    NetworkEndpoint host, first, second;
+    if (!PL_TEST_BOOL(host.StartAs(NetworkEndpoint::Role::Server, 0, true)) ||
+        !PL_TEST_BOOL(first.StartAs(NetworkEndpoint::Role::Client, host.GetPort(), true)) ||
+        !PL_TEST_BOOL(PumpUntil(host, &first, nullptr, [&] { return first.m_pModule->IsConnected(); })) ||
+        !PL_TEST_BOOL(second.StartAs(NetworkEndpoint::Role::Client, host.GetPort(), true)) ||
+        !PL_TEST_BOOL(PumpUntil(host, &first, &second, [&] { return second.m_pModule->IsConnected(); })))
+      return;
+
+    if (!PL_TEST_BOOL(host.FindClient(first) != nullptr && host.FindClient(second) != nullptr))
+      return;
+    const auto active = host.FindClient(first)->m_Connection;
+    const auto retired = host.FindClient(second)->m_Connection;
+    auto* pDriver = host.m_pModule->GetPeer()->GetDriver();
+    PL_TEST_BOOL(pDriver->GetStats(retired).m_uiTotalBytesSent > 0);
+    second.Stop();
+    PL_TEST_BOOL(PumpUntil(host, &first, nullptr, [&] { return host.m_pModule->GetClients().GetCount() == 1; }));
+    PL_TEST_BOOL(pDriver->GetStats(active).m_uiTotalBytesSent > 0);
+    PL_TEST_INT(pDriver->GetStats(retired).m_uiTotalBytesSent, 0);
+    PL_TEST_INT(pDriver->GetStats(retired).m_uiTotalBytesReceived, 0);
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "Messages are attributed from their header")
   {
     plNetworkProfileCapture::EntryId id;

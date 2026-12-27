@@ -40,7 +40,9 @@ plResult plDriverPlatform::Initalize(plNetworkPeer* pNetworkPeer, const plNetwor
   m_ServerUser = plPlatformUserId();
   m_uiNextConnectionID = 1;
   m_UserToConnection.Clear();
-  m_ConnectionToUser.Clear();
+  m_Connections.Clear();
+  m_uiMessagesSent = m_uiMessagesReceived = 0;
+  m_uiBytesSent = m_uiBytesReceived = 0;
 
   plPlatformServices* pHub = plPlatformServices::GetInstance();
   if (pHub == nullptr || !pHub->IsInitialized())
@@ -80,7 +82,7 @@ void plDriverPlatform::Shutdown()
   m_bListening = false;
   m_ServerUser = plPlatformUserId();
   m_UserToConnection.Clear();
-  m_ConnectionToUser.Clear();
+  m_Connections.Clear();
 
   plLog::Info("Platform: driver shut down.");
 }
@@ -125,7 +127,7 @@ plResult plDriverPlatform::Connect()
   // The server is connection 0 on a client, matching what the world module expects from ENet.
   m_ServerUser = user;
   m_UserToConnection[user.m_uiHash] = 0;
-  m_ConnectionToUser[0] = user;
+  m_Connections[0].m_User = user;
 
   return PL_SUCCESS;
 }
@@ -188,7 +190,7 @@ plResult plDriverPlatform::PopEvent(plNetworkEvent& event)
           continue; // Duplicate transport notification must not create a second client record.
         // The transport has no connection cap of its own; ENet applies this limit at host creation.
         if (m_bListening && !m_UserToConnection.Contains(transportEvent.m_User.m_uiHash) &&
-            m_ConnectionToUser.GetCount() >= m_Config.m_uiConnectionLimit)
+            m_Connections.GetCount() >= m_Config.m_uiConnectionLimit)
         {
           plLog::Warning("Platform: refused '{}' - connection limit of {} reached.", transportEvent.m_User.m_sCanonical, m_Config.m_uiConnectionLimit);
           m_pTransport->Disconnect(transportEvent.m_User);
@@ -233,8 +235,10 @@ plResult plDriverPlatform::PopEvent(plNetworkEvent& event)
         }
 
         plUInt32 uiConnectionID = 0;
-        if (!m_UserToConnection.TryGetValue(transportEvent.m_User.m_uiHash, uiConnectionID) ||
-            FindUser(uiConnectionID) == nullptr || *FindUser(uiConnectionID) != transportEvent.m_User)
+        if (!m_UserToConnection.TryGetValue(transportEvent.m_User.m_uiHash, uiConnectionID))
+          continue;
+        auto connection = m_Connections.Find(uiConnectionID);
+        if (!connection.IsValid() || connection.Value().m_User != transportEvent.m_User)
         {
           continue; // Data is never an admission event and must not consume the message pool.
         }
@@ -260,6 +264,7 @@ plResult plDriverPlatform::PopEvent(plNetworkEvent& event)
         plMemoryUtils::Copy(event.m_Message.m_pBuffer, transportEvent.m_Data.GetData(), uiLength);
         ++m_uiMessagesReceived;
         m_uiBytesReceived += uiLength;
+        connection.Value().m_Stats.m_uiTotalBytesReceived += uiLength;
         break;
       }
       default:
@@ -278,8 +283,12 @@ void plDriverPlatform::Flush()
   }
 }
 
-void plDriverPlatform::SendToUser(const plPlatformUserId& user, plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message)
+void plDriverPlatform::SendToUser(plUInt32 uiConnectionID, plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message)
 {
+  auto connection = m_Connections.Find(uiConnectionID);
+  if (!connection.IsValid())
+    return;
+  const auto& user = connection.Value().m_User;
   const plUInt32 uiMaxPayload = m_pTransport->GetMaxPayloadBytes();
   if (uiMaxPayload > 0 && message.m_uiLength > uiMaxPayload)
   {
@@ -299,6 +308,8 @@ void plDriverPlatform::SendToUser(const plPlatformUserId& user, plEnum<plNetwork
 
   ++m_uiMessagesSent;
   m_uiBytesSent += message.m_uiLength;
+  ++connection.Value().m_Stats.m_uiTotalPacketsSent;
+  connection.Value().m_Stats.m_uiTotalBytesSent += message.m_uiLength;
 }
 
 void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message)
@@ -315,7 +326,7 @@ void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType
   if (!m_ServerUser.IsValid())
     return;
 
-  SendToUser(m_ServerUser, channelType, message);
+  SendToUser(0, channelType, message);
 }
 
 void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message, plNetworkConnection target)
@@ -329,10 +340,7 @@ void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType
     return;
   }
 
-  if (const plPlatformUserId* pUser = FindUser(target.m_uiConnectionID))
-  {
-    SendToUser(*pUser, channelType, message);
-  }
+  SendToUser(target.m_uiConnectionID, channelType, message);
 }
 
 void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType, const plNetworkMessage& message, plDynamicArray<plNetworkConnection> target)
@@ -347,31 +355,22 @@ void plDriverPlatform::SendMessages(plEnum<plNetworkChannelTypeEnum> channelType
   }
 
   for (const plNetworkConnection& connection : target)
-  {
-    if (const plPlatformUserId* pUser = FindUser(connection.m_uiConnectionID))
-    {
-      SendToUser(*pUser, channelType, message);
-    }
-  }
+    SendToUser(connection.m_uiConnectionID, channelType, message);
 }
 
 plNetworkStats plDriverPlatform::GetStats() const
 {
-  plNetworkConnection connection;
-  connection.m_uiConnectionID = 0;
-  return GetStats(connection);
-}
-
-plNetworkStats plDriverPlatform::GetStats(plNetworkConnection target) const
-{
-  // The transport exposes no per-user counters; every connection reports the driver totals.
-  PL_IGNORE_UNUSED(target);
-
   plNetworkStats stats;
   stats.m_uiTotalPacketsSent = m_uiMessagesSent;
   stats.m_uiTotalBytesSent = m_uiBytesSent;
   stats.m_uiTotalBytesReceived = m_uiBytesReceived;
   return stats;
+}
+
+plNetworkStats plDriverPlatform::GetStats(plNetworkConnection target) const
+{
+  auto it = m_Connections.Find(target.m_uiConnectionID);
+  return it.IsValid() ? it.Value().m_Stats : plNetworkStats();
 }
 
 plPlatformUserId plDriverPlatform::ParseUserAddress(plStringView sAddress)
@@ -454,23 +453,23 @@ plUInt32 plDriverPlatform::GetOrAllocateConnection(const plPlatformUserId& user)
 
   uiConnectionID = m_uiNextConnectionID++;
   m_UserToConnection[user.m_uiHash] = uiConnectionID;
-  m_ConnectionToUser[uiConnectionID] = user;
+  m_Connections[uiConnectionID].m_User = user;
 
   return uiConnectionID;
 }
 
 void plDriverPlatform::RemoveConnection(plUInt32 uiConnectionID)
 {
-  auto it = m_ConnectionToUser.Find(uiConnectionID);
+  auto it = m_Connections.Find(uiConnectionID);
   if (!it.IsValid())
     return;
 
-  m_UserToConnection.Remove(it.Value().m_uiHash);
-  m_ConnectionToUser.Remove(it);
+  m_UserToConnection.Remove(it.Value().m_User.m_uiHash);
+  m_Connections.Remove(it);
 }
 
 const plPlatformUserId* plDriverPlatform::FindUser(plUInt32 uiConnectionID) const
 {
-  auto it = m_ConnectionToUser.Find(uiConnectionID);
-  return it.IsValid() ? &it.Value() : nullptr;
+  auto it = m_Connections.Find(uiConnectionID);
+  return it.IsValid() ? &it.Value().m_User : nullptr;
 }
