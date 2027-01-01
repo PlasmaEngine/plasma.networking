@@ -1,8 +1,10 @@
 name: NetworkTest
 
 # Builds the networking plugin and NetworkTest against a pinned engine SDK and runs the suite on Windows and Linux.
-# The engine repository is private: PLASMA_ENGINE_TOKEN (or PLASMA_PACKAGES_TOKEN) must grant read access to
-# PlasmaEngine/PlasmaEngine2. plasma.jolt is public and checked out at the commit the engine tests with.
+# plasma.jolt is public and checked out at the commit the engine tests with.
+#
+# Currently disabled: the job is skipped until the engine SDK is public. The engine checkout has no token of its own, so it
+# cannot reach a private repository.
 on:
   pull_request:
     branches: [main]
@@ -16,6 +18,9 @@ on:
       jolt_ref:
         description: plasma.jolt commit to build against
         required: false
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,7 +39,10 @@ env:
 jobs:
   networktest:
     name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform == 'Windows' && (vars.PLASMA_WINDOWS_RUNNER || 'blacksmith-16vcpu-windows-2025') || (vars.PLASMA_LINUX_RUNNER || 'blacksmith-16vcpu-ubuntu-2404') }}
+    # Disabled until the engine SDK is public: package repositories must not reach a private one.
+    # Enabling this takes a code change on purpose; no variable, secret or manual run can do it.
+    if: ${{ false }}
+    runs-on: ${{ matrix.platform == 'Windows' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -73,7 +81,6 @@ jobs:
         with:
           repository: PlasmaEngine/PlasmaEngine2
           ref: ${{ env.PLASMA_ENGINE_REF }}
-          token: ${{ secrets.PLASMA_ENGINE_TOKEN || secrets.PLASMA_PACKAGES_TOKEN }}
           path: engine
           lfs: true
           fetch-depth: 1
